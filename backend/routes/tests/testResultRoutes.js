@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const TestInstance = require('../../models/TestInstance');
 const Job = require('../../models/Job');
@@ -7,7 +8,109 @@ const { protect } = require('../../middlewares/authMiddleware');
 const { authorize } = require('../../middlewares/roleMiddleware');
 const { createNotification, notifyAdminOfficers, notifyAdmins } = require('../../utils/notifier');
 const { audit } = require('../../utils/auditLogger');
-const { attemptUlrAssignment } = require('../../utils/ulrService');
+const { assignUlrAndSaveJob } = require('../../utils/ulrService');
+const { logError } = require('../../utils/logger');
+
+/**
+ * Normalizes CastError / ValidationError into 400 responses and records full
+ * 5xx error details (including stack traces) in SystemLog.
+ */
+function handleRouteError(res, req, err, fallbackMessage) {
+  if (err?.name === 'CastError') {
+    return res.status(400).json({ message: `Invalid identifier for '${err.path || 'id'}'` });
+  }
+  if (err?.name === 'ValidationError') {
+    return res.status(400).json({ message: err.message });
+  }
+
+  console.error(`${fallbackMessage}:`, err);
+  logError('API_ERROR', {
+    message: `${req.method} ${req.originalUrl} failed with status 500: ${err?.message || fallbackMessage}`,
+    user: req.user ? {
+      id: req.user._id,
+      name: req.user.name,
+      role: req.user.role
+    } : undefined,
+    request: {
+      method: req.method,
+      url: req.originalUrl,
+      ip: req.ip || req.headers?.['x-forwarded-for'],
+      userAgent: req.headers?.['user-agent'],
+      statusCode: 500
+    },
+    error: {
+      name: err?.name || 'Error',
+      message: err?.message || fallbackMessage,
+      stack: err?.stack
+    }
+  });
+  if (res.locals) {
+    res.locals.errorHandled = true;
+  }
+
+  return res.status(500).json({ message: fallbackMessage, error: err?.message });
+}
+
+/**
+ * Checks if all non-cancelled TestInstances for a department are COMPLETED.
+ */
+function isDeptCompleted(allInstances, deptName) {
+  const deptInstances = allInstances
+    .filter(i => {
+      const instDept = i.department?.toLowerCase()
+        || i.createdBy?.department?.toLowerCase()
+        || (i.testCode?.includes('-1') ? 'micro' : i.testCode?.includes('-2') ? 'chemical' : '');
+      return instDept === deptName.toLowerCase();
+    })
+    .filter(i => i.status !== 'CANCELLED');
+
+  if (deptInstances.length === 0) return false;
+  return deptInstances.every(i => i.status === 'COMPLETED');
+}
+
+/**
+ * Syncs parent Job distribution statuses, ULR assignment, and COMPLETED history
+ * after a HEAD approves a TestInstance.
+ */
+async function syncJobCompletionOnApproval(instance, reqUser) {
+  const job = await Job.findById(instance.jobId);
+  if (!job) return;
+
+  const allInstances = await TestInstance.find({ jobId: instance.jobId }).populate('createdBy', 'department');
+
+  const hasPendingAmendments = job.pendingParamAmendments?.status && job.pendingParamAmendments.status !== 'NONE';
+  const pendingMicroAmendments = hasPendingAmendments
+    && (job.pendingParamAmendments.parameters || []).some(p => p.type?.toLowerCase() === 'micro');
+  const pendingChemAmendments = hasPendingAmendments
+    && (job.pendingParamAmendments.parameters || []).some(p => p.type?.toLowerCase() !== 'micro');
+
+  if (job.distribution?.micro?.required && isDeptCompleted(allInstances, 'micro') && !pendingMicroAmendments) {
+    job.distribution.micro.status = 'COMPLETED';
+  }
+  if (job.distribution?.chemical?.required && isDeptCompleted(allInstances, 'chemical') && !pendingChemAmendments) {
+    job.distribution.chemical.status = 'COMPLETED';
+  }
+
+  const microDone = !job.distribution?.micro?.required || job.distribution?.micro?.status === 'COMPLETED';
+  const chemDone = !job.distribution?.chemical?.required || job.distribution?.chemical?.status === 'COMPLETED';
+  const hasRequired = Boolean(job.distribution?.micro?.required || job.distribution?.chemical?.required);
+  const isJobConcluded = hasRequired && microDone && chemDone && !hasPendingAmendments;
+
+  // Deferred ULR assignment + atomic counter rollback + legacy schema normalization.
+  await assignUlrAndSaveJob(job, reqUser, { validateBeforeSave: false }, (updatedJob) => {
+    const hasCompletedHistory = (updatedJob.history || []).some(h => h.action === 'COMPLETED');
+    if (isJobConcluded && !hasCompletedHistory) {
+      if (!Array.isArray(updatedJob.history)) {
+        updatedJob.history = [];
+      }
+      updatedJob.history.push({
+        action: 'COMPLETED',
+        note: 'All tests approved',
+        timestamp: instance.completedAt || new Date()
+      });
+    }
+  });
+}
 
 // ASSISTANT saves partial progress
 router.put('/instances/:id/save-progress', protect, authorize('ASSISTANT'), async (req, res) => {
@@ -49,7 +152,7 @@ router.put('/instances/:id/save-progress', protect, authorize('ASSISTANT'), asyn
 
     res.json(instance);
   } catch (err) {
-    res.status(500).json({ message: 'Error saving progress' });
+    return handleRouteError(res, req, err, 'Error saving progress');
   }
 });
 
@@ -125,89 +228,78 @@ router.put('/instances/:id/results', protect, authorize('ASSISTANT'), async (req
 
     res.json(instance);
   } catch (err) {
-    res.status(500).json({ message: 'Error updating results' });
+    return handleRouteError(res, req, err, 'Error updating results');
   }
 });
 
 // HEAD reviews an instance: APPROVE (→ COMPLETED) or REASSIGN (→ PENDING)
 router.put('/instances/:id/review', protect, authorize('HEAD'), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid test instance ID' });
+    }
+
     const { action, note, selectedParams } = req.body;
     // selectedParams: [{ parameterId, assignedTo }] — only for REASSIGN with selective params
     if (!['APPROVE', 'REASSIGN'].includes(action)) {
       return res.status(400).json({ message: 'Invalid action. Must be APPROVE or REASSIGN.' });
     }
+    if (selectedParams !== undefined && !Array.isArray(selectedParams)) {
+      return res.status(400).json({ message: 'selectedParams must be an array' });
+    }
 
-    const instance = await TestInstance.findOne({ _id: req.params.id, createdBy: req.user._id });
+    let instance = await TestInstance.findOne({ _id: req.params.id, createdBy: req.user._id });
     if (!instance) return res.status(404).json({ message: 'Instance not found or not yours to review' });
     if (instance.status !== 'PENDING_HEAD_REVIEW') {
       return res.status(400).json({ message: 'Instance is not awaiting HEAD review' });
     }
 
-    // Log this review action
-    instance.reviewHistory.push({
+    const reviewEntry = {
       action,
       by: req.user._id,
       role: 'HEAD',
       note: note || ''
-    });
+    };
 
     if (action === 'APPROVE') {
-      instance.status = 'COMPLETED';
-      instance.completedAt = new Date();
-      instance.retestOnly = []; // clear any previous retest flags
-      await instance.save();
+      const prevState = {
+        status: instance.status,
+        completedAt: instance.completedAt || null,
+        retestOnly: Array.isArray(instance.retestOnly) ? [...instance.retestOnly] : [],
+        reviewHistory: (instance.reviewHistory || []).map(r => (r.toObject ? r.toObject() : { ...r }))
+      };
 
-      // Now update job distribution status to COMPLETED
-      const job = await Job.findById(instance.jobId);
-      if (job) {
-        // Find all instances for this job (this now sees the saved COMPLETED status)
-        const allInstances = await TestInstance.find({ jobId: instance.jobId }).populate('createdBy', 'department');
-        
-        // Helper to check if all instances created by a specific department are completed
-        const isDeptCompleted = (deptName) => {
-          const deptInstances = allInstances
-            .filter(i => {
-              const instDept = i.department?.toLowerCase() || i.createdBy?.department?.toLowerCase() || (i.testCode?.includes('-1') ? 'micro' : i.testCode?.includes('-2') ? 'chemical' : '');
-              return instDept === deptName.toLowerCase();
-            })
-            .filter(i => i.status !== 'CANCELLED');
-          if (deptInstances.length === 0) return false;
-          return deptInstances.every(i => i.status === 'COMPLETED');
-        };
+      const completedAt = new Date();
+      const updatedInstance = await TestInstance.findOneAndUpdate(
+        { _id: instance._id, createdBy: req.user._id, status: 'PENDING_HEAD_REVIEW' },
+        {
+          $set: { status: 'COMPLETED', completedAt, retestOnly: [] },
+          $push: { reviewHistory: reviewEntry }
+        },
+        { new: true }
+      );
+      if (!updatedInstance) {
+        return res.status(400).json({ message: 'Instance is not awaiting HEAD review' });
+      }
+      instance = updatedInstance;
 
-        const hasPendingAmendments = job.pendingParamAmendments?.status && job.pendingParamAmendments.status !== 'NONE';
-        const pendingMicroAmendments = hasPendingAmendments && (job.pendingParamAmendments.parameters || []).some(p => p.type?.toLowerCase() === 'micro');
-        const pendingChemAmendments = hasPendingAmendments && (job.pendingParamAmendments.parameters || []).some(p => p.type?.toLowerCase() !== 'micro');
-
-        if (job.distribution.micro.required && isDeptCompleted('micro') && !pendingMicroAmendments) {
-          job.distribution.micro.status = 'COMPLETED';
-        }
-        if (job.distribution.chemical.required && (isDeptCompleted('chemical')) && !pendingChemAmendments) {
-          job.distribution.chemical.status = 'COMPLETED';
-        }
-        
-        // Deferred ULR assignment via isolated service.
-        // Handles both NABL (auto-assign) and Non-NABL opt-in (reserved slot).
-        await attemptUlrAssignment(job, req.user);
-
-        // Conclusive timeline logging: When job reaches completed state
-        const microDone = !job.distribution.micro.required || job.distribution.micro.status === 'COMPLETED';
-        const chemDone = !job.distribution.chemical.required || job.distribution.chemical.status === 'COMPLETED';
-        const hasRequired = job.distribution.micro.required || job.distribution.chemical.required;
-        const isJobConcluded = hasRequired && microDone && chemDone && !hasPendingAmendments;
-
-        const hasCompletedHistory = (job.history || []).some(h => h.action === 'COMPLETED');
-        if (isJobConcluded && !hasCompletedHistory) {
-          job.history.push({
-            action: 'COMPLETED',
-            note: 'All tests approved',
-            timestamp: instance.completedAt || new Date()
+      // Sync parent Job completion + ULR; roll back instance if Job persistence fails
+      try {
+        await syncJobCompletionOnApproval(instance, req.user);
+      } catch (jobErr) {
+        try {
+          await TestInstance.findByIdAndUpdate(instance._id, {
+            $set: {
+              status: prevState.status,
+              completedAt: prevState.completedAt,
+              retestOnly: prevState.retestOnly,
+              reviewHistory: prevState.reviewHistory
+            }
           });
+        } catch (rollbackErr) {
+          console.error('Failed to rollback TestInstance after Job save failure:', rollbackErr);
         }
-
-        await job.save({ validateBeforeSave: false });
-
+        throw jobErr;
       }
 
       await notifyAdminOfficers({
@@ -228,21 +320,25 @@ router.put('/instances/:id/review', protect, authorize('HEAD'), async (req, res)
       });
     } else {
       // REASSIGN flow
-      instance.previousResults = instance.results.map(r => ({ ...r.toObject() }));
+      instance.reviewHistory.push(reviewEntry);
+      instance.previousResults = instance.results.map(r => ({ ...(r.toObject ? r.toObject() : r) }));
 
       if (selectedParams && selectedParams.length > 0) {
         // ── Selective reassignment ──
         const selectedParamIds = selectedParams.map(sp => sp.parameterId);
-        
+        const originalAssigneeId = instance.assignedTo ? instance.assignedTo.toString() : '';
+
         // Group selected params by target analyst
         const byAnalyst = {};
         for (const sp of selectedParams) {
-          const targetId = sp.assignedTo || instance.assignedTo.toString();
+          const targetId = sp.assignedTo || originalAssigneeId;
+          if (!targetId) {
+            return res.status(400).json({ message: 'Target analyst is required for reassignment' });
+          }
           if (!byAnalyst[targetId]) byAnalyst[targetId] = [];
           byAnalyst[targetId].push(sp.parameterId);
         }
 
-        const originalAssigneeId = instance.assignedTo.toString();
         const uniqueAnalysts = Object.keys(byAnalyst);
 
         // Check if all selected params go to the original analyst (simple case)
@@ -515,8 +611,7 @@ router.put('/instances/:id/review', protect, authorize('HEAD'), async (req, res)
 
     res.json(instance);
   } catch (err) {
-    console.error('Error processing review:', err);
-    res.status(500).json({ message: 'Error processing review', error: err.message });
+    return handleRouteError(res, req, err, 'Error processing review');
   }
 });
 
@@ -566,7 +661,7 @@ router.post('/instances/:id/reopen', protect, authorize('ADMIN_OFFICER'), async 
 
     res.json({ message: 'Job reopened successfully', reopenedInstance: instance });
   } catch (err) {
-    res.status(500).json({ message: 'Error reopening instance', error: err.message });
+    return handleRouteError(res, req, err, 'Error reopening instance');
   }
 });
 
@@ -608,7 +703,7 @@ router.get('/instances/:id/history', protect, async (req, res) => {
 
     res.json(versions);
   } catch (err) {
-    res.status(500).json({ message: 'Error fetching version history', error: err.message });
+    return handleRouteError(res, req, err, 'Error fetching version history');
   }
 });
 
