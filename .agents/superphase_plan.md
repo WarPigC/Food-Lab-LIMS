@@ -8,7 +8,7 @@
 |---|---|---|---|
 | SP1 | MVP Delivery | F1, B6, B5, F12, F5, F10, F4, F17, B2, B3 | ✅ Complete |
 | SP2 | Core Stability | F14, B1, F8, F15, F13, F2, F16, F18, F19, F20, F9, B12, B13, B14, C8, F23 | 🟡 Partially Complete (Report Track Parallel) |
-| SP3 | UX Polish + Infrastructure | B4, B7, B8, B9, B10, B11, B15, B17, B16, F7, F3, F6, F22, F25, F26, F27, F28, F29, C2, C3, C4, C5, C6 | 🔄 Ongoing (P1 to P17b Complete) |
+| SP3 | UX Polish + Infrastructure | B4, B7, B8, B9, B10, B11, B15, B17, B16, F7, F3, F6, F22, F25, F26, F27, F28, F29, F30, C2, C3, C4, C5, C6 | 🔄 Ongoing (P1 to P18 Complete) |
 | SP4 | Documentation | F11 | Future |
 | SP5 | Future (No Start Date) | C1, C7 | Deferred |
 
@@ -928,12 +928,13 @@ The current `ModalContext` implementation supports fixed views: `confirm`, `erro
 | SP3.P16 | B11 | History & Timeline Display Overhaul | ✅ Done |
 | SP3.P17 | **B15** | **Comprehensive System Hardening & Unauthenticated Codebase Isolation** | ✅ Done |
 | SP3.P17b | **B17** | **Schema Desync (`specialProfiles`) & Approve/ULR State Race Condition Fix** | ✅ Done |
-| SP3.P18 | **B16** | **Data Settings Special Profiles 404 & Baseline Auto-Seeding** | ⬜ Upcoming |
+| SP3.P18 | **B16** | **Data Settings Special Profiles 404 & Baseline Auto-Seeding** | ✅ Done |
 | SP3.P19 | **F25** | **"Review" Intermediary Job State & Dedicated Review Tab** | ⬜ Upcoming |
 | SP3.P20 | **F26** | **Custom Job-Specific Parameter Subsetting for Special Profiles (Water ISO & Pesticides Modal)** | ⬜ Upcoming |
 | SP3.P21 | **F27** | **Completed Job Amendment Lifecycle & Amended Report Protocol (-A Suffix, Date Extension, Abbreviations)** | ⬜ Upcoming |
 | SP3.P22 | **F28** | **Product Master: Dedicated Product-Specific Parameters & Methods (TODO - Pending Confirmation)** | 📋 Planning TODO |
 | SP3.P23 | **F29** | **Standardized Test Method Year Versioning (TODO - Pending Confirmation)** | 📋 Planning TODO |
+| SP3.P24 | **F30** | **Water ISO 10500 Mutable Parameters & Post-Mutability Report Sync (TODO)** | 📋 Planning TODO |
 
 ---
 
@@ -1560,7 +1561,7 @@ The implementation is structured into two clean stages:
 
 ---
 
-### SP3.P18: B16 - Data Settings Special Profiles 404 & Baseline Auto-Seeding
+### SP3.P18: B16 - Data Settings Special Profiles 404 & Baseline Auto-Seeding ✅
 
 **Files**: `backend/routes/specialProfileRoutes.js`, `backend/server.js`, `frontend/src/pages/Settings/SpecialProfileSettings.jsx`
 
@@ -1584,12 +1585,14 @@ The error is intercepted by the global modal daemon, rendering the Profiles tab 
 3. **Frontend Resilience**:
    In `SpecialProfileSettings.jsx`, handle empty or error states gracefully with a non-blocking UI alert rather than allowing unhandled 404 rejections to trip the global error modal.
 
-| Subphase | Task |
-|---|---|
-| SP3.P18.1 | In `backend/routes/specialProfileRoutes.js`, implement auto-seeding fallback from `SPECIAL_PROFILE_CONSTANTS` when a requested profile key is missing from the database |
-| SP3.P18.2 | In `backend/server.js`, add database connection hook to verify and seed missing special profile collections on startup |
-| SP3.P18.3 | In `frontend/src/pages/Settings/SpecialProfileSettings.jsx`, add error guards and empty-state handling so missing profiles do not trigger global 404 error modals |
-| SP3.P18.4 | Verify Data Settings > Profiles loads cleanly in development and staging with zero console errors |
+| Subphase | Task | Status |
+|---|---|---|
+| SP3.P18.1 | In `backend/routes/specialProfileRoutes.js` (and `backend/utils/specialProfileSeeder.js`), implement auto-seeding fallback from `SPECIAL_PROFILE_CONSTANTS` when profiles or `waterIso10500` `full`/`short` variants are missing from the database | ✅ Complete |
+| SP3.P18.2 | In `backend/server.js`, add database connection hook to verify and seed missing special profile collections and baseline variants on startup, plus fallback in `jobCrudRoutes.js` and `testAssignmentRoutes.js` | ✅ Complete |
+| SP3.P18.3 | In `frontend/src/pages/Settings/SpecialProfileSettings.jsx`, add error guards and empty/error-state handling with Retry, fetch `full`/`short` Water ISO variants read-only, and add placeholder CRUD buttons with no mutation logic yet | ✅ Complete |
+| SP3.P18.4 | Verify Data Settings > Profiles loads cleanly with backend Jest suite (`17/17` suites, `150/150` tests) and Playwright E2E tests | ✅ Complete |
+
+> ✅ Completed (2026-12-15). Files created: `backend/utils/specialProfileSeeder.js`, `backend/__tests__/specialProfiles.test.js`. Files modified: `backend/server.js`, `backend/routes/specialProfileRoutes.js`, `backend/routes/jobs/jobCrudRoutes.js`, `backend/routes/tests/testAssignmentRoutes.js`, `frontend/src/pages/Settings/SpecialProfileSettings.jsx`, `frontend/e2e/head.spec.js`. Verified 17/17 backend Jest suites (150/150 tests) passing, clean Vite production build, and 42/43 Playwright E2E tests passing (1 unrelated pre-existing title failure in `smoke.spec.js`). Note: `waterIso10500` remains read-only with placeholder CRUD buttons wired; full mutability and report sync are deferred to `SP3.P24 (F30)`.
 
 ---
 
@@ -1714,6 +1717,19 @@ When a client requests additional parameters on a job that has already reached `
 **Scope & Goals**:
 - Regulatory accreditation (NABL / ISO 17025) requires test methods to cite the specific approved publication year (e.g., `IS 5424 (2024)` or `IS 3025 (Part 16): 2023`).
 - Cross-reference lab scope documentation to attach exact verified publication years to all test methods across chemistry and microbiology.
+
+---
+
+### SP3.P24: F30 - Water ISO 10500 Mutable Parameters & Post-Mutability Report Sync (TODO)
+
+**Files**: `backend/routes/specialProfileRoutes.js`, `backend/services/waterIsoReportGenerator.js`, `backend/utils/specialProfileSeeder.js`, `frontend/src/pages/Settings/SpecialProfileSettings.jsx`
+
+**Status**: 📋 Planning TODO (Deferred until Water ISO DB schema and report generation updates are ready)
+
+**Scope & Goals**:
+- **Unlock Backend Mutations**: Remove the `403` immutability lock on `waterIso10500` in `backend/routes/specialProfileRoutes.js` (`PUT /:key/parameters` and `PUT /:key/variants/:variantKey/parameters`), keep `waterIso10500.parameters` synced with the `full` variant, and enforce validation (e.g., reject empty parameter names with HTTP 400).
+- **Wire Frontend CRUD Logic**: Connect the placeholder CRUD buttons (`Add Parameter`, `Save Changes`, row `Delete`) in `frontend/src/pages/Settings/SpecialProfileSettings.jsx` for both `full` and `short` variants, and enable editing of parameter fields (`name`, `unit`, `testMethod`, `requirement`, `permissibleLimit`, `isCategoryHeader`).
+- **Post-Mutability Report Sync**: Update `backend/services/waterIsoReportGenerator.js` (coordinated with `SP3.P20 / F26` subsetting) so added, renamed, reordered, or deleted Water ISO parameters render accurately in generated DOCX/PDF reports instead of relying solely on static template rows.
 
 ---
 

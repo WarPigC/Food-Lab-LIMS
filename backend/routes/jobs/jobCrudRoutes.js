@@ -8,6 +8,7 @@ const User = require('../../models/User');
 const UlrCounter = require('../../models/UlrCounter');
 const SampleCounter = require('../../models/SampleCounter');
 const SpecialProfile = require('../../models/SpecialProfile');
+const { ensureSpecialProfileByKey } = require('../../utils/specialProfileSeeder');
 const { protect } = require('../../middlewares/authMiddleware');
 const { authorize } = require('../../middlewares/roleMiddleware');
 const { createNotification, notifyAdmins, notifyAdminOfficers } = require('../../utils/notifier');
@@ -58,7 +59,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
   const isWaterIsoEnabled = isWaterIsoObj ? Boolean(profiles.waterIso10500?.enabled) : Boolean(profiles?.waterIso10500);
   if (isWaterIsoEnabled) {
     const variantKey = (isWaterIsoObj && profiles.waterIso10500?.variant) ? profiles.waterIso10500.variant : 'full';
-    const profile = await SpecialProfile.findOne({ key: 'waterIso10500' });
+    const profile = await ensureSpecialProfileByKey('waterIso10500');
     let sourceParams = [];
     if (profile?.variants && profile.variants.length > 0) {
       const v = profile.variants.find(item => item.key === variantKey);
@@ -81,7 +82,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
     params = [...params, ...profileParams];
   }
   if (profiles?.pesticides) {
-    const profile = await SpecialProfile.findOne({ key: 'pesticides' });
+    const profile = await ensureSpecialProfileByKey('pesticides');
     if (profile?.parameters) {
       const existingNames = new Set(params.map(p => (p.name || '').toLowerCase().trim()).filter(Boolean));
       const pestParams = (profile.parameters || [])
@@ -97,7 +98,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
     }
   }
   if (profiles?.fattyAcids?.enabled) {
-    const profile = await SpecialProfile.findOne({ key: 'fattyAcids' });
+    const profile = await ensureSpecialProfileByKey('fattyAcids');
     const variant = profile?.variants?.find(v => v.key === profiles.fattyAcids.variant);
     const existingNames = new Set(params.map(p => (p.name || '').toLowerCase().trim()).filter(Boolean));
     const faParams = (variant?.parameters || [])

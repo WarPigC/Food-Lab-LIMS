@@ -4,6 +4,7 @@ const router = express.Router();
 const TestInstance = require('../../models/TestInstance');
 const Job = require('../../models/Job');
 const SpecialProfile = require('../../models/SpecialProfile');
+const { ensureSpecialProfileByKey } = require('../../utils/specialProfileSeeder');
 const Parameter = require('../../models/Parameter');
 const User = require('../../models/User');
 const Notification = require('../../models/Notification');
@@ -114,7 +115,7 @@ router.post('/instances', protect, authorize('HEAD'), async (req, res) => {
 
         if (assignment.isPanel) {
           // Fetch parameters for specific sub-panel (GCMSMS or LCMSMS) from SpecialProfile
-          const pestProfile = await SpecialProfile.findOne({ key: 'pesticides' });
+          const pestProfile = await ensureSpecialProfileByKey('pesticides');
           const variant = pestProfile?.variants?.find(v => v.key === assignment.panelName);
           const panelParams = variant?.parameters || [];
           for (const param of panelParams) {
