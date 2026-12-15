@@ -10,7 +10,7 @@ export const useSocket = () => {
 };
 
 export const SocketProvider = ({ children }) => {
-  const { user, token } = useContext(AuthContext);
+  const { user } = useContext(AuthContext);
   const [socket, setSocket] = useState(null);
 
   useEffect(() => {
@@ -28,7 +28,6 @@ export const SocketProvider = ({ children }) => {
       path: '/socket.io',
       transports: ['websocket', 'polling'],
       withCredentials: true,
-      auth: { token: token || undefined }
     });
 
     newSocket.on('connect', () => {
@@ -54,7 +53,7 @@ export const SocketProvider = ({ children }) => {
       newSocket.disconnect();
       setSocket(null);
     };
-  }, [user?._id, token]);
+  }, [user?._id]);
 
   return (
     <SocketContext.Provider value={socket}>

@@ -70,7 +70,6 @@ export default function MonitorPage() {
       `${API_URL}/api/jobs/monitoring`,
       CACHE_KEYS.JOBS_MONITORING,
       handleJobsData,
-      { Authorization: `Bearer ${localStorage.getItem("token")}` }
     )
       .catch((err) => {
         console.error("Error fetching monitoring jobs:", err);
@@ -86,9 +85,7 @@ export default function MonitorPage() {
     if (!jobsCursor || isLoadingMore) return;
     setIsLoadingMore(true);
     try {
-      const res = await axios.get(`${API_URL}/api/jobs/monitoring?cursor=${jobsCursor}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-      });
+      const res = await axios.get(`${API_URL}/api/jobs/monitoring?cursor=${jobsCursor}`);
       setJobs((prev) => {
         const existingIds = new Set(prev.map((j) => (j._id || j.id)?.toString()));
         const incoming = (res.data.jobs || []).filter(
@@ -108,9 +105,7 @@ export default function MonitorPage() {
   // Fetch department assistants
   const fetchAssistants = useCallback(async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/users`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-      });
+      const res = await axios.get(`${API_URL}/api/users`);
       const list = res.data || [];
       const deptAssistants = list.filter(
         (u) => u.role === "ASSISTANT" && u.department?.toLowerCase() === myDept
@@ -312,9 +307,7 @@ export default function MonitorPage() {
     if (controls.searchQuery && !allJobsLoaded && !isLoadingAllJobs) {
       setIsLoadingAllJobs(true);
       axios
-        .get(`${API_URL}/api/jobs/monitoring?limit=1000`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-        })
+        .get(`${API_URL}/api/jobs/monitoring?limit=1000`)
         .then((res) => {
           setAllJobs(res.data.jobs || []);
           setAllJobsLoaded(true);
@@ -389,9 +382,6 @@ export default function MonitorPage() {
       await axios.post(
         `${API_URL}/api/jobs/${job._id}/monitor-withdraw`,
         {},
-        {
-          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-        }
       );
       toast.success(`Job ${formatJobCode(job.jobCode)} withdrawn back to dispatch queue!`);
       setJobs((prev) => prev.filter((j) => j._id !== job._id));
@@ -468,9 +458,6 @@ export default function MonitorPage() {
             toAnalystId: targetId,
             paramIds: pIds,
           },
-          {
-            headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-          }
         );
       }
 

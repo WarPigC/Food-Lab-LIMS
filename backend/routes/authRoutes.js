@@ -14,12 +14,15 @@ const generateToken = (id) => {
 
 const attachAuthCookies = (res, token) => {
   const isProd = process.env.NODE_ENV === 'production';
+  // Keep cookie container slightly longer than 12h JWT expiry so browser still sends
+  // expired JWT for explicit TokenExpiredError -> ReAuthModal detection
+  const cookieMaxAge = 7 * 24 * 60 * 60 * 1000;
 
   res.cookie('token', token, {
     httpOnly: true,
     secure: isProd,
     sameSite: 'lax',
-    maxAge: 12 * 60 * 60 * 1000, // 12 hours
+    maxAge: cookieMaxAge,
     path: '/'
   });
 
@@ -28,7 +31,7 @@ const attachAuthCookies = (res, token) => {
     httpOnly: false, // Accessible to Axios for double-submit anti-CSRF
     secure: isProd,
     sameSite: 'lax',
-    maxAge: 12 * 60 * 60 * 1000,
+    maxAge: cookieMaxAge,
     path: '/'
   });
 
@@ -67,7 +70,6 @@ router.post('/login', async (req, res) => {
         requiresPasswordChange: user.requiresPasswordChange,
         lastBackupAt: user.lastBackupAt || null,
         jobGroups: user.jobGroups || [],
-        token,
       });
     } else {
       audit('LOGIN_FAILED', {
@@ -111,7 +113,6 @@ router.post('/renew-session', async (req, res) => {
         requiresPasswordChange: user.requiresPasswordChange,
         lastBackupAt: user.lastBackupAt || null,
         jobGroups: user.jobGroups || [],
-        token,
       });
     } else {
       audit('RENEW_SESSION_FAILED', {
@@ -251,7 +252,6 @@ router.post('/verify-otp', async (req, res) => {
       department: user.department,
       branch: user.branch,
       requiresPasswordChange: false,
-      token,
     });
   } catch (err) {
     console.error('OTP verify error:', err);

@@ -185,7 +185,8 @@ export default function Jobs() {
   const [assignUlrToNonNabl, setAssignUlrToNonNabl] = useState(false);
   const [ulrEditMode, setUlrEditMode] = useState(false);
   const [customUlrNumber, setCustomUlrNumber] = useState('');
-  const [ulrValidation, setUlrValidation] = useState({ valid: null, error: null, fullUlr: null });
+  const [ulrValidating, setUlrValidating] = useState(false);
+  const [ulrValidation, setUlrValidation] = useState({ valid: null, error: null, fullUlr: null, checkedNum: null });
   const [recentUlrs, setRecentUlrs] = useState([]);
 
   // Fix 2: Shared group data, fetched once, passed to all CascadingParameterSelector instances
@@ -316,26 +317,51 @@ export default function Jobs() {
     setAssignUlrToNonNabl(false);
     setUlrEditMode(false);
     setCustomUlrNumber('');
-    setUlrValidation({ valid: null, error: null, fullUlr: null });
+    setUlrValidating(false);
+    setUlrValidation({ valid: null, error: null, fullUlr: null, checkedNum: null });
     setSelectorResetKey(k => k + 1);
   };
 
   const validationTimer = useRef(null);
-  const triggerUlrValidation = useCallback((num) => {
+  const validateCustomUlrNow = useCallback(async (num, excludeId = null) => {
+    const trimmed = String(num ?? '').trim();
+    if (!trimmed) {
+      const emptyState = { valid: null, error: null, fullUlr: null, checkedNum: null };
+      setUlrValidating(false);
+      setUlrValidation(emptyState);
+      return emptyState;
+    }
+    setUlrValidating(true);
+    try {
+      const params = new URLSearchParams({ number: trimmed });
+      if (excludeId) params.set('excludeJobId', excludeId);
+      const res = await axios.get(`${API_URL}/api/jobs/validate-ulr?${params.toString()}`);
+      const nextState = { ...res.data, checkedNum: trimmed };
+      setUlrValidation(nextState);
+      return nextState;
+    } catch {
+      const errState = { valid: false, error: 'Validation failed', fullUlr: null, checkedNum: trimmed };
+      setUlrValidation(errState);
+      return errState;
+    } finally {
+      setUlrValidating(false);
+    }
+  }, []);
+
+  const triggerUlrValidation = useCallback((num, excludeId = editingJobId) => {
     if (validationTimer.current) clearTimeout(validationTimer.current);
-    if (!num) {
-      setUlrValidation({ valid: null, error: null, fullUlr: null });
+    const trimmed = String(num ?? '').trim();
+    if (!trimmed) {
+      setUlrValidating(false);
+      setUlrValidation({ valid: null, error: null, fullUlr: null, checkedNum: null });
       return;
     }
-    validationTimer.current = setTimeout(async () => {
-      try {
-        const res = await axios.get(`${API_URL}/api/jobs/validate-ulr?number=${num}`);
-        setUlrValidation(res.data);
-      } catch {
-        setUlrValidation({ valid: false, error: 'Validation failed', fullUlr: null });
-      }
+    setUlrValidating(true);
+    setUlrValidation({ valid: null, error: null, fullUlr: null, checkedNum: null });
+    validationTimer.current = setTimeout(() => {
+      validateCustomUlrNow(trimmed, excludeId);
     }, 400);
-  }, []);
+  }, [editingJobId, validateCustomUlrNow]);
 
   const handleJobsData = (data) => {
     if (data && data.jobs) {
@@ -482,9 +508,7 @@ export default function Jobs() {
       if (!allJobsLoaded && !isLoadingAllJobs) {
         setIsLoadingAllJobs(true);
         axios
-          .get(`${API_URL}/api/jobs?includeCancelled=true&limit=1000`, {
-            headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-          })
+          .get(`${API_URL}/api/jobs?includeCancelled=true&limit=1000`)
           .then((res) => {
             setAllJobs(res.data.jobs || []);
             setAllJobsLoaded(true);
@@ -570,10 +594,7 @@ export default function Jobs() {
     // Fetch group data once for all CascadingParameterSelector instances
     (async () => {
       try {
-        const token = localStorage.getItem("token");
-        const res = await axios.get(`${API_URL}/api/parameter-groups/all`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await axios.get(`${API_URL}/api/parameter-groups/all`);
         setAllGroupData(res.data || []);
       } catch (err) {
         console.error("Failed to fetch group data", err);
@@ -671,6 +692,8 @@ export default function Jobs() {
       nabl_mode: j.siblingJobId ? "hybrid" : (j.sample?.nabl_type === "Nabl" ? "nabl" : "non_nabl"),
       nabl_type: j.sample?.nabl_type || "",
       ulr_no: j.sample?.ulr_no || "",
+      reservedUlrSlot: j.reservedUlrSlot ?? null,
+      reservedUlrYear: j.reservedUlrYear ?? null,
       test_parameters: j.sample?.test_parameters || [],
       statement_of_conformity: j.compliance?.statement_of_conformity || "",
       decision_rule: j.compliance?.decision_rule || "",
@@ -792,6 +815,11 @@ export default function Jobs() {
     }
 
     setShowForm(true);
+    setAssignUlrToNonNabl(false);
+    setUlrEditMode(false);
+    setCustomUlrNumber('');
+    setUlrValidating(false);
+    setUlrValidation({ valid: null, error: null, fullUlr: null, checkedNum: null });
     setSections({ customer: true, sample: true, compliance: true });
   };
 
@@ -936,6 +964,27 @@ export default function Jobs() {
     ) {
       toast.error("Please enter a strictly valid Received Date.");
       return;
+    }
+
+    if (formData.nabl_mode === "non_nabl" && assignUlrToNonNabl && ulrEditMode) {
+      const trimmedUlr = String(customUlrNumber ?? '').trim();
+      if (!trimmedUlr) {
+        toast.error("Please enter a ULR sequence number or switch back to Auto-assign.");
+        return;
+      }
+      let check = ulrValidation;
+      if (ulrValidating || check.checkedNum !== trimmedUlr || check.valid === null) {
+        if (validationTimer.current) clearTimeout(validationTimer.current);
+        check = await validateCustomUlrNow(trimmedUlr, editingJobId);
+      }
+      if (check.valid !== true) {
+        toast.error(
+          check.existingJobCode
+            ? `${check.error} (Job ${check.existingJobCode})`
+            : (check.error || "Custom ULR number is not valid.")
+        );
+        return;
+      }
     }
 
     // Compute parameter diff for confirmation modal
@@ -1224,9 +1273,6 @@ export default function Jobs() {
       await axios.put(
         `${API_URL}/api/jobs/${jobId}/hold`,
         { holdReason: reason },
-        {
-          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-        },
       );
       invalidateCache(CACHE_KEYS.JOBS_ALL, CACHE_KEYS.STATS);
       await fetchJobs();
@@ -1254,9 +1300,6 @@ export default function Jobs() {
       await axios.put(
         `${API_URL}/api/jobs/${jobId}/cancel`,
         {},
-        {
-          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-        },
       );
       invalidateCache(CACHE_KEYS.JOBS_ALL, CACHE_KEYS.STATS);
       await fetchJobs();
@@ -2424,12 +2467,24 @@ export default function Jobs() {
 
                         {(() => {
                           const ulrIsLocked = !!(editingJobId && formData.ulr_no && formData.ulr_no !== 'N/A');
+                          const ulrIsReserved = !!(editingJobId && !ulrIsLocked && formData.reservedUlrSlot != null);
                           const isNonNablHybridSibling = !!(editingJobId && formData.jobCode?.includes('-N'));
 
                           if (ulrIsLocked) {
                             return (
                               <div style={{ marginBottom: '1.5rem', padding: '1rem', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
                                 ULR Locked: <strong>{formData.ulr_no}</strong>
+                              </div>
+                            );
+                          }
+
+                          if (ulrIsReserved) {
+                            const ulrPrefix = `TC-12434`;
+                            const ulrYear = formData.reservedUlrYear || new Date().getFullYear().toString().slice(2);
+                            const reservedPreview = `${ulrPrefix}${ulrYear}${String(formData.reservedUlrSlot).padStart(8, '0')}`;
+                            return (
+                              <div style={{ marginBottom: '1.5rem', padding: '1rem', borderRadius: 'var(--radius-md)', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a' }}>
+                                ULR Slot Reserved: <strong>{reservedPreview}</strong> (assigned on Head Approval)
                               </div>
                             );
                           }
@@ -2462,7 +2517,8 @@ export default function Jobs() {
                                   if (!newVal) {
                                     setUlrEditMode(false);
                                     setCustomUlrNumber('');
-                                    setUlrValidation({ valid: null, error: null, fullUlr: null });
+                                    setUlrValidating(false);
+                                    setUlrValidation({ valid: null, error: null, fullUlr: null, checkedNum: null });
                                   }
                                 }}
                                 style={{
@@ -2517,7 +2573,7 @@ export default function Jobs() {
                                     <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
                                       <button
                                         type="button"
-                                        onClick={() => { setUlrEditMode(false); setCustomUlrNumber(''); setUlrValidation({ valid: null, error: null, fullUlr: null }); }}
+                                        onClick={() => { setUlrEditMode(false); setCustomUlrNumber(''); setUlrValidating(false); setUlrValidation({ valid: null, error: null, fullUlr: null, checkedNum: null }); }}
                                         style={{
                                           padding: '0.3rem 0.9rem',
                                           borderRadius: '999px',
@@ -2537,7 +2593,7 @@ export default function Jobs() {
                                         onClick={() => {
                                           setUlrEditMode(true);
                                           // Fetch recent ULRs for reference
-                                          axios.get(`${API_URL}/api/jobs/recent-ulrs`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
+                                          axios.get(`${API_URL}/api/jobs/recent-ulrs`)
                                             .then(r => setRecentUlrs(r.data))
                                             .catch(() => { });
                                         }}
@@ -2625,14 +2681,19 @@ export default function Jobs() {
                                         </div>
 
                                         {/* Validation feedback */}
-                                        {ulrValidation.valid === true && (
+                                        {ulrValidating && (
+                                          <div style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', marginTop: '0.4rem', fontWeight: 500 }}>
+                                            Checking ULR availability…
+                                          </div>
+                                        )}
+                                        {!ulrValidating && ulrValidation.valid === true && (
                                           <div style={{ fontSize: '0.82rem', color: 'var(--color-success)', marginTop: '0.4rem', fontWeight: 500 }}>
                                             {ulrValidation.fullUlr} available
                                           </div>
                                         )}
-                                        {ulrValidation.valid === false && (
+                                        {!ulrValidating && ulrValidation.valid === false && (
                                           <div style={{ fontSize: '0.82rem', color: 'var(--color-danger)', marginTop: '0.4rem', fontWeight: 500 }}>
-                                            {ulrValidation.error}
+                                            {ulrValidation.error}{ulrValidation.existingJobCode ? ` (Job ${ulrValidation.existingJobCode})` : ''}
                                           </div>
                                         )}
 
@@ -3140,23 +3201,33 @@ export default function Jobs() {
                 <div
                   style={{ display: "flex", gap: "1rem", alignItems: "center" }}
                 >
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    title="Save/Dispatch Job (Ctrl + Enter)"
-                    style={{ padding: "0.8rem 2rem", ...(isCancelled ? { backgroundColor: "var(--color-border)", borderColor: "var(--color-border)", color: "var(--color-text-muted)" } : {}) }}
-                    disabled={isSubmitting || isCancelled}
-                  >
-                    {isSubmitting
-                      ? "Processing..."
-                      : isCancelled
-                        ? "Job Cancelled"
-                        : editingJobId
-                          ? "Save Changes"
-                          : reopenParentId
-                            ? "Save Retest Job"
-                            : "Create Job & Dispatch"}
-                  </button>
+                  {(() => {
+                    const hasUlrBlockingIssue = Boolean(
+                      formData.nabl_mode === "non_nabl" &&
+                      assignUlrToNonNabl &&
+                      ulrEditMode &&
+                      (ulrValidating || !String(customUlrNumber ?? '').trim() || ulrValidation.valid === false)
+                    );
+                    return (
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        title="Save/Dispatch Job (Ctrl + Enter)"
+                        style={{ padding: "0.8rem 2rem", ...(isCancelled ? { backgroundColor: "var(--color-border)", borderColor: "var(--color-border)", color: "var(--color-text-muted)" } : {}) }}
+                        disabled={isSubmitting || isCancelled || hasUlrBlockingIssue}
+                      >
+                        {isSubmitting
+                          ? "Processing..."
+                          : isCancelled
+                            ? "Job Cancelled"
+                            : editingJobId
+                              ? "Save Changes"
+                              : reopenParentId
+                                ? "Save Retest Job"
+                                : "Create Job & Dispatch"}
+                      </button>
+                    );
+                  })()}
                   {!editingJobId && !reopenParentId && (
                     <button
                       type="button"

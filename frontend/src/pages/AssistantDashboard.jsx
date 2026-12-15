@@ -59,9 +59,7 @@ export default function AssistantDashboard() {
 
   const fetchTestMethods = async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/test-methods`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      const res = await axios.get(`${API_URL}/api/test-methods`);
       setTestMethods(res.data);
     } catch (err) {
       console.error('Failed to fetch test methods', err);
@@ -70,9 +68,7 @@ export default function AssistantDashboard() {
 
   const fetchUnits = async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/units`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      const res = await axios.get(`${API_URL}/api/units`);
       setUnits(res.data);
     } catch (err) {
       console.error('Failed to fetch units', err);
@@ -88,9 +84,7 @@ export default function AssistantDashboard() {
   const handleAddTestMethod = async (newText) => {
     if (!newText.trim()) return null;
     try {
-      const res = await axios.post(`${API_URL}/api/test-methods`, { text: newText }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      const res = await axios.post(`${API_URL}/api/test-methods`, { text: newText });
       fetchTestMethods();
       return res.data;
     } catch (err) {
@@ -102,9 +96,7 @@ export default function AssistantDashboard() {
   const handleUpdateTestMethod = async (id, newText) => {
     if (!newText.trim()) return;
     try {
-      await axios.put(`${API_URL}/api/test-methods/${id}`, { text: newText }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      await axios.put(`${API_URL}/api/test-methods/${id}`, { text: newText });
       fetchTestMethods();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Error updating test method');
@@ -120,9 +112,7 @@ export default function AssistantDashboard() {
     });
     if (!confirmed) return;
     try {
-      await axios.delete(`${API_URL}/api/test-methods/${id}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      await axios.delete(`${API_URL}/api/test-methods/${id}`);
       fetchTestMethods();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Error deleting test method');
@@ -155,9 +145,7 @@ export default function AssistantDashboard() {
       const currentActive = activeTaskRef.current;
       if (currentActive && (String(currentActive._id) === String(data?.sourceInstanceId) || String(currentActive._id) === String(data?.targetInstanceId))) {
         updateTasks();
-        axios.get(`${API_URL}/api/tests/instances`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-        }).then((res) => {
+        axios.get(`${API_URL}/api/tests/instances`).then((res) => {
           const updated = (res.data || []).find(t => String(t._id) === String(currentActive._id));
           if (!updated || updated.status === 'CANCELLED' || !updated.results || updated.results.length === 0) {
             closeTask();
@@ -287,8 +275,7 @@ export default function AssistantDashboard() {
       if (!activeTask?.jobId) return;
       try {
         await axios.patch(`${API_URL}/api/jobs/${activeTask.jobId}/sample-description`,
-          { description: val },
-          { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
+          { description: val }
         );
       } catch (err) {
         console.error('Failed to auto-save sample description', err);
@@ -970,9 +957,7 @@ const UnitDropdown = ({ value, onChange, units, onRefresh, inputStyle }) => {
     });
     if (!confirmed) return;
     try {
-      await axios.delete(`${API_URL}/api/units/${id}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      await axios.delete(`${API_URL}/api/units/${id}`);
       onRefresh();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Error deleting unit');
@@ -983,9 +968,7 @@ const UnitDropdown = ({ value, onChange, units, onRefresh, inputStyle }) => {
     if (!newUnitText.trim() || isSavingNew) return;
     setIsSavingNew(true);
     try {
-      const res = await axios.post(`${API_URL}/api/units`, { text: newUnitText }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      const res = await axios.post(`${API_URL}/api/units`, { text: newUnitText });
       onChange(res.data.text);
       setFilter(res.data.text);
       setIsCreatingNew(false);

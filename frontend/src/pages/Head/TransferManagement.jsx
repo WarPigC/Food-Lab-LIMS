@@ -31,13 +31,11 @@ export default function TransferManagement() {
         `${API_URL}/api/sample-transfers/incoming`,
         CACHE_KEYS.TRANSFERS_IN,
         setIncomingTransfers,
-        { Authorization: `Bearer ${localStorage.getItem("token")}` },
       );
       const p2 = fetchWithCache(
         `${API_URL}/api/sample-transfers/outgoing`,
         CACHE_KEYS.TRANSFERS_OUT,
         setOutgoingJobs,
-        { Authorization: `Bearer ${localStorage.getItem("token")}` },
       );
       await Promise.all([p1, p2]);
     } catch (err) {
@@ -74,11 +72,6 @@ export default function TransferManagement() {
         await axios.post(
           `${API_URL}/api/sample-transfers`,
           { jobId: id },
-          {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("token")}`,
-            },
-          },
         );
         toast.success(
           "Sample hand-over recorded! The other department has been notified.",
@@ -89,11 +82,6 @@ export default function TransferManagement() {
         await axios.put(
           `${API_URL}/api/sample-transfers/${id}/receive`,
           {},
-          {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("token")}`,
-            },
-          },
         );
 
         // Immediately remove from UI for snappy experience

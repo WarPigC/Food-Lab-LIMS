@@ -43,8 +43,7 @@ const CascadingParameterSelector = ({
       setSelectedParams(prev => prev.map(item => getParamId(item) === paramId ? { ...item, specification: val } : item));
       setGlobalParameters(prev => prev.map(item => getParamId(item) === paramId ? { ...item, specification: val } : item));
       try {
-        const token = localStorage.getItem('token');
-        await axios.put(`${API_URL}/api/parameters/${paramId}`, { specification: val }, { headers: { Authorization: `Bearer ${token}` } });
+        await axios.put(`${API_URL}/api/parameters/${paramId}`, { specification: val });
       } catch (e) {
         console.error('Failed to save spec', e);
       }
@@ -93,10 +92,7 @@ const CascadingParameterSelector = ({
   useEffect(() => {
     const fetchParams = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const res = await axios.get(`${API_URL}/api/parameters`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await axios.get(`${API_URL}/api/parameters`);
         const fresh = res.data || [];
         setGlobalParameters(fresh);
 
@@ -303,13 +299,10 @@ const CascadingParameterSelector = ({
     }
 
     try {
-      const token = localStorage.getItem('token');
       const res = await axios.post(`${API_URL}/api/parameters`, {
         name: trimmedName,
         type: newParamForm.type,
         unit: trimmedUnit
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
       });
       setGlobalParameters(prev => [...prev, res.data].sort((a,b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())));
       addParameter(res.data);
@@ -330,10 +323,7 @@ const CascadingParameterSelector = ({
     });
     if (!confirmed) return;
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/api/parameters/${paramId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.delete(`${API_URL}/api/parameters/${paramId}`);
       setGlobalParameters(prev => prev.filter(p => getParamId(p) !== paramId));
       setSelectedParams(prev => prev.filter(p => getParamId(p) !== paramId));
       toast.success("Parameter removed from library.");
@@ -346,10 +336,7 @@ const CascadingParameterSelector = ({
     setSelectedParams(prev => prev.map(p => getParamId(p) === paramId ? { ...p, type: newType } : p));
     setGlobalParameters(prev => prev.map(p => getParamId(p) === paramId ? { ...p, type: newType } : p));
     try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/api/parameters/${paramId}`, { type: newType }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.put(`${API_URL}/api/parameters/${paramId}`, { type: newType });
     } catch (err) {
       console.error(err);
       toast.error('Failed to update type');
@@ -379,10 +366,7 @@ const CascadingParameterSelector = ({
 
   const handleSaveUnit = async (paramId, unit) => {
     try {
-      const token = localStorage.getItem('token');
-      await axios.put(`${API_URL}/api/parameters/${paramId}`, { unit }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.put(`${API_URL}/api/parameters/${paramId}`, { unit });
       // silent success for blur save
     } catch (err) {
       console.error('Error saving unit', err);

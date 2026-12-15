@@ -1,33 +1,31 @@
 import React, { createContext, useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { jwtDecode } from 'jwt-decode';
 import API_URL from '../utils/api';
 
 export const AuthContext = createContext();
 
 export const AuthProvider = ({ children }) => {
-  const [token, setToken] = useState(() => localStorage.getItem('token'));
   const [user, setUser] = useState(() => {
     try {
-      const storedToken = localStorage.getItem('token');
+      // Remove any legacy token left over in localStorage from dual-mode phase
+      localStorage.removeItem('token');
       const storedUser = localStorage.getItem('user');
-      if (storedToken && storedUser) {
-        const decoded = jwtDecode(storedToken);
-        if (decoded.exp * 1000 > Date.now()) {
-          axios.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
-          return JSON.parse(storedUser);
-        } else {
-          localStorage.removeItem('token');
-          localStorage.removeItem('user');
+      if (storedUser) {
+        const parsed = JSON.parse(storedUser);
+        if (parsed && typeof parsed === 'object') {
+          if ('token' in parsed) {
+            delete parsed.token;
+            localStorage.setItem('user', JSON.stringify(parsed));
+          }
+          return parsed;
         }
       }
     } catch (e) {
-      localStorage.removeItem('token');
       localStorage.removeItem('user');
     }
     return null;
   });
-  const [loading, setLoading] = useState(false);
+  const [loading] = useState(false);
 
   // In-place re-authentication modal state.
   // Note: Managed directly here rather than via ModalContext because:
@@ -44,18 +42,16 @@ export const AuthProvider = ({ children }) => {
   }, [user]);
 
   useEffect(() => {
-    const storedToken = localStorage.getItem('token');
     const storedUser = localStorage.getItem('user');
-    if (storedToken && storedUser) {
+    if (storedUser) {
       try {
         const parsedUser = JSON.parse(storedUser);
         // If Admin Officer, sync latest job groups from DB in background
         if (parsedUser?.role === 'ADMIN_OFFICER') {
-          axios.get(`${API_URL}/api/users/job-groups`, {
-            headers: { Authorization: `Bearer ${storedToken}` }
-          }).then(res => {
+          axios.get(`${API_URL}/api/users/job-groups`).then(res => {
             if (Array.isArray(res.data?.jobGroups)) {
               setUser(prev => {
+                if (!prev) return prev;
                 const synced = { ...prev, jobGroups: res.data.jobGroups };
                 localStorage.setItem('user', JSON.stringify(synced));
                 return synced;
@@ -72,8 +68,14 @@ export const AuthProvider = ({ children }) => {
     const interceptor = axios.interceptors.response.use(
       (response) => response,
       (error) => {
-        // Guard 3: Never intercept renew-session calls itself
-        if (error.config?.url?.includes('/api/auth/renew-session')) {
+        const reqUrl = error.config?.url || '';
+        // Guard 3: Never intercept auth credential endpoints themselves
+        if (
+          reqUrl.includes('/api/auth/renew-session') ||
+          reqUrl.includes('/api/auth/login') ||
+          reqUrl.includes('/api/auth/verify-otp') ||
+          reqUrl.includes('/api/auth/update-profile')
+        ) {
           return Promise.reject(error);
         }
 
@@ -82,14 +84,18 @@ export const AuthProvider = ({ children }) => {
           return Promise.reject(error);
         }
 
-        // Guard 1: Only handle specific token expiration error, not missing token or role failure
+        // Guard 1: Handle token expiration, missing cookie, or invalid token for active sessions
         const message = error.response?.data?.message;
-        if (message !== 'Not authorized, token expired') {
+        if (
+          message !== 'Not authorized, token expired' &&
+          message !== 'Not authorized, no token' &&
+          message !== 'Not authorized, token failed'
+        ) {
           return Promise.reject(error);
         }
 
         // Guard 4: Do not trigger if there is no active session
-        const hasSession = !!(userRef.current || localStorage.getItem('user') || localStorage.getItem('token'));
+        const hasSession = !!(userRef.current || localStorage.getItem('user'));
         if (!hasSession) {
           return Promise.reject(error);
         }
@@ -130,10 +136,6 @@ export const AuthProvider = ({ children }) => {
     }
 
     const res = await axios.post(`${API_URL}/api/auth/renew-session`, { email, password });
-    const newToken = res.data.token;
-
-    localStorage.setItem('token', newToken);
-    axios.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
 
     const userData = {
       _id: res.data._id,
@@ -147,7 +149,6 @@ export const AuthProvider = ({ children }) => {
       jobGroups: res.data.jobGroups || [],
     };
     localStorage.setItem('user', JSON.stringify(userData));
-    setToken(newToken);
     setUser(userData);
 
     closeReAuthModal();
@@ -156,7 +157,6 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     const res = await axios.post(`${API_URL}/api/auth/login`, { email, password });
-    localStorage.setItem('token', res.data.token);
     const userData = {
       _id: res.data._id,
       name: res.data.name,
@@ -169,8 +169,6 @@ export const AuthProvider = ({ children }) => {
       jobGroups: res.data.jobGroups || [],
     };
     localStorage.setItem('user', JSON.stringify(userData));
-    axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
-    setToken(res.data.token);
     setUser(userData);
     return userData;
   };
@@ -208,7 +206,6 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     delete axios.defaults.headers.common['Authorization'];
-    setToken(null);
     closeReAuthModal();
     setUser(null);
   };
@@ -218,7 +215,6 @@ export const AuthProvider = ({ children }) => {
       value={{
         user,
         setUser,
-        token,
         login,
         logout,
         loading,

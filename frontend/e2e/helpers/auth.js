@@ -11,26 +11,7 @@ import {
 } from './mockData.js';
 
 /**
- * Creates a JWT token structure valid for client-side decoding in AuthContext.
- */
-export const createMockToken = (user) => {
-  const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const payload = btoa(
-    JSON.stringify({
-      _id: user._id || 'mock-id-1',
-      role: user.role,
-      name: user.name,
-      email: user.email,
-      department: user.department || 'Micro',
-      branch: user.branch || 'Main Branch',
-      exp: Math.floor(Date.now() / 1000) + 86400,
-    })
-  );
-  return `${header}.${payload}.mockSignature`;
-};
-
-/**
- * Injects authenticated user credentials into localStorage before any script runs.
+ * Injects authenticated user metadata into localStorage before any script runs.
  */
 export const loginAs = async (page, role, customUser = {}) => {
   const defaultUserMap = {
@@ -41,14 +22,12 @@ export const loginAs = async (page, role, customUser = {}) => {
   };
 
   const user = { ...defaultUserMap[role], ...customUser };
-  const token = createMockToken(user);
 
   await page.addInitScript(
-    ({ token, user }) => {
-      localStorage.setItem('token', token);
+    ({ user }) => {
       localStorage.setItem('user', JSON.stringify(user));
     },
-    { token, user }
+    { user }
   );
 
   return user;

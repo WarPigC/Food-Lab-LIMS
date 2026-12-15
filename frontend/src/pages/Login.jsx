@@ -101,11 +101,9 @@ export default function Login() {
     setOtpLoading(true);
     try {
       const res = await axios.post(`${API_URL}/api/auth/verify-otp`, { email: otpEmail, otp: otpCode });
-      // Store user + token and redirect (direct login)
-      const userData = res.data;
-      localStorage.setItem('token', userData.token);
+      // Store user metadata and redirect (auth token is managed via httpOnly cookie)
+      const { token: _ignoredToken, ...userData } = res.data;
       localStorage.setItem('user', JSON.stringify(userData));
-      axios.defaults.headers.common['Authorization'] = `Bearer ${userData.token}`;
       setUser(userData);
       redirectRole(userData.role);
     } catch (err) {

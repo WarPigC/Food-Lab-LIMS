@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Job = require('../../models/Job');
 const TestInstance = require('../../models/TestInstance');
@@ -7,50 +8,28 @@ const SystemLog = require('../../models/SystemLog');
 const { protect } = require('../../middlewares/authMiddleware');
 const { authorize } = require('../../middlewares/roleMiddleware');
 const { cacheMiddleware } = require('../../utils/serverCache');
+const { validateCustomUlrSlot } = require('../../utils/ulrService');
 
 // GET /api/jobs/validate-ulr?number=26
 // Validates a custom ULR counter number: checks duplicate + sequencing rules
 router.get('/validate-ulr', protect, async (req, res) => {
   try {
-    const { authorize } = require('../../middlewares/roleMiddleware');
     if (req.user.role !== 'ADMIN_OFFICER' && req.user.role !== 'ADMIN') {
-        return res.status(403).json({ valid: false, error: 'Forbidden', existingJobCode: null });
+      return res.status(403).json({ valid: false, error: 'Forbidden', existingJobCode: null, fullUlr: null });
     }
 
-    const UlrCounter = require('../../models/UlrCounter');
-    const requestedNum = parseInt(req.query.number, 10);
-
-    if (isNaN(requestedNum) || requestedNum < 1) {
-      return res.json({ valid: false, error: 'Must be a positive integer', existingJobCode: null });
-    }
-
-    const counter = await UlrCounter.findOne({});
-    const currentMax = counter?.currentValue || 0;
-
-    // Rule: must be <= currentMax (gap fill) or exactly currentMax + 1 (next in sequence)
-    if (requestedNum > currentMax + 1) {
-      return res.json({ valid: false, error: 'ULR not in sequence', existingJobCode: null });
-    }
-
-    // Build the full ULR string
-    const yy = String(new Date().getFullYear()).slice(2);
-    const numStr = String(requestedNum).padStart(8, '0');
-    const fullUlr = `${counter?.prefix || 'TC-12434'}${yy}${numStr}`;
-
-    // Check for duplicates in both locked ULRs and pending reservations
-    const existing = await Job.findOne({
-      $or: [
-        { 'sample.ulr_no': fullUlr },
-        { reservedUlrSlot: requestedNum, reservedUlrYear: yy }
-      ]
-    }, { jobCode: 1 });
-    if (existing) {
-      return res.json({ valid: false, error: 'Already assigned to another job', existingJobCode: existing.jobCode });
-    }
-
-    return res.json({ valid: true, error: null, existingJobCode: null, fullUlr });
+    const excludeJobId = req.query.excludeJobId && mongoose.Types.ObjectId.isValid(req.query.excludeJobId)
+      ? req.query.excludeJobId
+      : undefined;
+    const result = await validateCustomUlrSlot(req.query.number, { excludeJobId });
+    return res.json({
+      valid: result.valid,
+      error: result.error,
+      existingJobCode: result.existingJobCode,
+      fullUlr: result.fullUlr
+    });
   } catch (err) {
-    res.status(500).json({ valid: false, error: 'Server error', existingJobCode: null });
+    res.status(500).json({ valid: false, error: 'Server error', existingJobCode: null, fullUlr: null });
   }
 });
 

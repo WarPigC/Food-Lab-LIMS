@@ -67,16 +67,8 @@ export default function Dashboard() {
       ] = await Promise.all([
         axios.get(`${API_URL}/api/jobs/stats`),
         axios.get(`${API_URL}/api/users`),
-        axios.get(`${API_URL}/api/sample-transfers/incoming`, {
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem("token")}`,
-          },
-        }),
-        axios.get(`${API_URL}/api/sample-transfers/outgoing`, {
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem("token")}`,
-          },
-        }),
+        axios.get(`${API_URL}/api/sample-transfers/incoming`),
+        axios.get(`${API_URL}/api/sample-transfers/outgoing`),
         axios.get(`${API_URL}/api/jobs/recent-activity?limit=5`),
       ]);
 

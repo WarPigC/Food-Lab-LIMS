@@ -99,21 +99,16 @@ export default function GroupSettings() {
     }
 
     try {
-      const token = localStorage.getItem("token");
-      const headers = { Authorization: `Bearer ${token}` };
-
       await Promise.all([
         fetchWithCache(
           `${API_URL}/api/parameter-groups/all`,
           CACHE_KEYS.GROUPS,
           setData,
-          headers,
         ),
         fetchWithCache(
           `${API_URL}/api/parameters`,
           CACHE_KEYS.GLOBAL_PARAMS,
           setGlobalParameters,
-          headers,
         ).finally(() => setParamsLoading(false)),
       ]);
     } catch (err) {
@@ -170,13 +165,9 @@ export default function GroupSettings() {
   const handleAddGroup = async () => {
     if (!newGroupName.trim()) return;
     try {
-      const token = localStorage.getItem("token");
       await axios.post(
         `${API_URL}/api/data-settings/groups`,
         { name: newGroupName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setNewGroupName("");
       setIsAddingGroup(false);
@@ -194,13 +185,9 @@ export default function GroupSettings() {
       return;
     }
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/groups/${encodeURIComponent(oldName)}`,
         { newName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setEditingGroupId(null);
       if (selectedGroup === oldName) setSelectedGroup(newName);
@@ -221,12 +208,8 @@ export default function GroupSettings() {
     });
     if (!confirmed) return;
     try {
-      const token = localStorage.getItem("token");
       await axios.delete(
         `${API_URL}/api/data-settings/groups/${encodeURIComponent(name)}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       if (selectedGroup === name) {
         setSelectedGroup(null);
@@ -247,13 +230,9 @@ export default function GroupSettings() {
   const handleAddSubgroup = async (group) => {
     if (!newSubgroupName.trim()) return;
     try {
-      const token = localStorage.getItem("token");
       await axios.post(
         `${API_URL}/api/data-settings/subgroups`,
         { group, subGroup: newSubgroupName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setNewSubgroupName("");
       setIsAddingSubgroup(false);
@@ -278,13 +257,9 @@ export default function GroupSettings() {
     }
 
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/subgroups/${doc._id}`,
         { newName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setEditingSubgroupId(null);
       invalidateCache(CACHE_KEYS.GROUPS);
@@ -304,10 +279,7 @@ export default function GroupSettings() {
     });
     if (!confirmed) return;
     try {
-      const token = localStorage.getItem("token");
-      await axios.delete(`${API_URL}/api/data-settings/subgroups/${doc._id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await axios.delete(`${API_URL}/api/data-settings/subgroups/${doc._id}`);
       if (selectedSubgroup?._id === doc._id) setSelectedSubgroup(null);
       invalidateCache(CACHE_KEYS.GROUPS);
       fetchData();
@@ -328,13 +300,9 @@ export default function GroupSettings() {
       newCategory.trim(),
     ];
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/subgroups/${selectedSubgroup._id}/categories`,
         { categories: updatedCategories },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setNewCategory("");
       invalidateCache(CACHE_KEYS.GROUPS);
@@ -351,13 +319,9 @@ export default function GroupSettings() {
       (c) => c !== catToRemove,
     );
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/subgroups/${selectedSubgroup._id}/categories`,
         { categories: updatedCategories },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       invalidateCache(CACHE_KEYS.GROUPS);
       fetchData();
@@ -392,7 +356,6 @@ export default function GroupSettings() {
     }
 
     try {
-      const token = localStorage.getItem("token");
       await axios.post(
         `${API_URL}/api/parameters`,
         {
@@ -400,9 +363,6 @@ export default function GroupSettings() {
           type: newParam.type,
           unit: trimmedUnit,
         },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        }
       );
       setNewParam({ name: "", type: "Chemical", unit: "" });
       setIsAddingParam(false);
@@ -423,10 +383,7 @@ export default function GroupSettings() {
     });
     if (!confirmed) return;
     try {
-      const token = localStorage.getItem("token");
-      await axios.delete(`${API_URL}/api/parameters/${paramId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await axios.delete(`${API_URL}/api/parameters/${paramId}`);
       invalidateCache(CACHE_KEYS.GLOBAL_PARAMS);
       fetchData();
       toast.success("Parameter deleted successfully.");
@@ -452,13 +409,9 @@ export default function GroupSettings() {
       }
     }
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/parameters/${paramId}`,
         { [field]: value },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       invalidateCache(CACHE_KEYS.GLOBAL_PARAMS);
       fetchData();

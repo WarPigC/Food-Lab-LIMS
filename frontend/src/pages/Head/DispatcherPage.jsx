@@ -412,7 +412,6 @@ export default function Dispatcher() {
       await axios.post(
         `${API_URL}/api/jobs/${job._id}/approve-amendment`,
         { assignments: assignmentsPayload },
-        { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } }
       );
       await invalidateCache(CACHE_KEYS.JOBS_HEAD_ACTIVE);
       await fetchJobs();
@@ -440,7 +439,6 @@ export default function Dispatcher() {
       await axios.post(
         `${API_URL}/api/jobs/${job._id}/reject-amendment`,
         { reason: reason.trim() },
-        { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } }
       );
       await invalidateCache(CACHE_KEYS.JOBS_HEAD_ACTIVE);
       await fetchJobs();
@@ -1515,11 +1513,6 @@ export default function Dispatcher() {
                                         const res = await axios.put(
                                           `${API_URL}/api/jobs/${job._id}/approve-review`,
                                           {},
-                                          {
-                                            headers: {
-                                              Authorization: `Bearer ${localStorage.getItem("token")}`,
-                                            },
-                                          },
                                         );
                                         toast.success("Job approved successfully.");
 

@@ -57,7 +57,7 @@ const generateWaterIso10500Report = async (job, reportType) => {
   const content = fs.readFileSync(activeTemplatePath);
   const zip = await JSZip.loadAsync(content);
 
-  const isNabl = reportType === 'nabl' || job.sample?.nabl_type === 'Nabl';
+  const isNabl = reportType === 'nabl' || job.sample?.nabl_type === 'Nabl' || (job.sample?.nabl_type !== 'Hybrid' && Boolean(job.sample?.ulr_no));
   const ulrNo = job.sample?.ulr_no || '';
   const { testReportNo, registrationNo } = deriveReportFields(job.jobCode);
 

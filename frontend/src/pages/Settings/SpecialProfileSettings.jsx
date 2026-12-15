@@ -26,10 +26,7 @@ export default function SpecialProfileSettings() {
   const fetchSummary = async () => {
     setLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${API_URL}/api/special-profiles`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await axios.get(`${API_URL}/api/special-profiles`);
       setProfiles(res.data);
       if (res.data.length > 0 && !selectedKey) {
         setSelectedKey(res.data[0].key);
@@ -51,10 +48,7 @@ export default function SpecialProfileSettings() {
   const fetchFullProfile = async (key) => {
     setProfileLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      const res = await axios.get(`${API_URL}/api/special-profiles/${key}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await axios.get(`${API_URL}/api/special-profiles/${key}`);
       const data = res.data;
       setActiveProfile(data);
 
@@ -116,7 +110,6 @@ export default function SpecialProfileSettings() {
   const handleSave = async () => {
     setSaving(true);
     try {
-      const token = localStorage.getItem('token');
       let url = `${API_URL}/api/special-profiles/${selectedKey}/parameters`;
       if (activeVariantKey) {
         url = `${API_URL}/api/special-profiles/${selectedKey}/variants/${activeVariantKey}/parameters`;
@@ -125,7 +118,6 @@ export default function SpecialProfileSettings() {
       await axios.put(
         url,
         { parameters: params },
-        { headers: { Authorization: `Bearer ${token}` } }
       );
 
       toast.success('Profile parameters saved successfully');

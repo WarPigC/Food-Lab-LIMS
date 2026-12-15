@@ -45,11 +45,9 @@ export function ProfileUpdateForm({ updateType, onClose, resolve }) {
 
       setIsSubmitting(true);
       try {
-        const token = localStorage.getItem('token') || sessionStorage.getItem('token');
         const res = await axios.put(
           `${API_URL}/api/auth/change-password`,
           { newPassword: newValue },
-          { headers: { Authorization: `Bearer ${token}` } }
         );
 
         toast.success(res.data.message || 'Password updated successfully');
@@ -76,14 +74,12 @@ export function ProfileUpdateForm({ updateType, onClose, resolve }) {
 
       setIsSubmitting(true);
       try {
-        const token = localStorage.getItem('token') || sessionStorage.getItem('token');
         const res = await axios.put(
           `${API_URL}/api/auth/update-profile`,
           {
             currentPassword,
             newEmail: newValue.trim()
           },
-          { headers: { Authorization: `Bearer ${token}` } }
         );
 
         // Update local session storage with new email

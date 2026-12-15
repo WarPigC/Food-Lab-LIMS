@@ -67,6 +67,105 @@ function isJobFullyTested(job) {
 }
 
 /**
+ * Validates a custom ULR numeric slot against strict sequencing and uniqueness rules:
+ *   - Must be a positive integer
+ *   - Must be <= currentMax + 1 (gap fill or next in sequence, never ahead)
+ *   - Must not already be assigned (`sample.ulr_no`) or reserved (`reservedUlrSlot`)
+ */
+async function validateCustomUlrSlot(rawNumber, { excludeJobId } = {}) {
+  const requestedNum = parseInt(rawNumber, 10);
+  if (!Number.isInteger(requestedNum) || requestedNum < 1 || String(rawNumber).trim() !== String(requestedNum)) {
+    return { valid: false, error: 'Must be a positive integer', existingJobCode: null, fullUlr: null };
+  }
+
+  const counter = await UlrCounter.findOne({});
+  const currentMax = counter?.currentValue || 0;
+  const prefix = counter?.prefix || 'TC-12434';
+
+  if (requestedNum > currentMax + 1) {
+    return { valid: false, error: 'ULR not in sequence', existingJobCode: null, fullUlr: null };
+  }
+
+  const yy = String(new Date().getFullYear()).slice(2);
+  const numStr = String(requestedNum).padStart(8, '0');
+  const fullUlr = `${prefix}${yy}${numStr}`;
+
+  const conflictQuery = {
+    $or: [
+      { 'sample.ulr_no': fullUlr },
+      { reservedUlrSlot: requestedNum, reservedUlrYear: yy }
+    ]
+  };
+  if (excludeJobId) {
+    conflictQuery._id = { $ne: excludeJobId };
+  }
+
+  const existing = await Job.findOne(conflictQuery, { jobCode: 1 }).lean();
+  if (existing) {
+    return {
+      valid: false,
+      error: 'Already assigned to another job',
+      existingJobCode: existing.jobCode,
+      fullUlr: null
+    };
+  }
+
+  return {
+    valid: true,
+    error: null,
+    existingJobCode: null,
+    fullUlr,
+    slot: requestedNum,
+    yy,
+    prefix,
+    currentMax
+  };
+}
+
+/**
+ * Reserves a ULR slot for a Non-NABL opt-in job (either validating `customUlrNumber`
+ * or allocating the next gap-free slot via `getNextUlr`). Returns rollback metadata
+ * in case the caller's subsequent `Job.create()` / `job.save()` fails.
+ */
+async function reserveUlrSlot(customUlrNumber, { excludeJobId } = {}) {
+  if (customUlrNumber !== undefined && customUlrNumber !== null && String(customUlrNumber).trim() !== '') {
+    const check = await validateCustomUlrSlot(customUlrNumber, { excludeJobId });
+    if (!check.valid) {
+      const err = new Error(check.error);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    let incrementedCounter = false;
+    if (check.slot === check.currentMax + 1) {
+      await UlrCounter.findOneAndUpdate(
+        {},
+        { $inc: { currentValue: 1 }, $set: { lastYear: check.yy } },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+      );
+      incrementedCounter = true;
+    }
+
+    return {
+      slot: check.slot,
+      yy: check.yy,
+      prefix: check.prefix,
+      fullUlr: check.fullUlr,
+      incrementedCounter
+    };
+  }
+
+  const counter = await UlrCounter.findOne({}, 'prefix').lean();
+  const prefix = counter?.prefix || 'TC-12434';
+  const fullUlr = await getNextUlr();
+  const suffix = fullUlr.slice(prefix.length);
+  const yy = suffix.slice(0, 2);
+  const slot = parseInt(suffix.slice(2), 10);
+
+  return { slot, yy, prefix, fullUlr, incrementedCounter: true };
+}
+
+/**
  * Rolls back a freshly incremented UlrCounter slot only if no concurrent request
  * has incremented past it, preventing ULR sequence gaps when `job.save()` fails.
  */
@@ -146,6 +245,8 @@ async function attemptUlrAssignment(job, reqUser) {
   }
 
   job.sample.ulr_no = assignedUlr;
+  // Once a job receives a ULR, it is officially a NABL job.
+  job.sample.nabl_type = 'Nabl';
   if (!Array.isArray(job.history)) {
     job.history = [];
   }
@@ -176,6 +277,7 @@ async function assignUlrAndSaveJob(job, reqUser, saveOptions = {}, beforeSaveHoo
   normalizeLegacySpecialProfiles(job);
 
   const prevUlr = job.sample?.ulr_no ?? null;
+  const prevNablType = job.sample?.nabl_type ?? null;
   const prevReservedSlot = job.reservedUlrSlot ?? null;
   const prevReservedYear = job.reservedUlrYear ?? null;
   const prevHistoryLen = Array.isArray(job.history) ? job.history.length : 0;
@@ -192,6 +294,7 @@ async function assignUlrAndSaveJob(job, reqUser, saveOptions = {}, beforeSaveHoo
   } catch (err) {
     if (job.sample) {
       job.sample.ulr_no = prevUlr;
+      job.sample.nabl_type = prevNablType;
     }
     job.reservedUlrSlot = prevReservedSlot;
     job.reservedUlrYear = prevReservedYear;
@@ -217,5 +320,7 @@ module.exports = {
   assignUlrAndSaveJob,
   isJobFullyTested,
   normalizeLegacySpecialProfiles,
-  rollbackUlrCounterSlot
+  reserveUlrSlot,
+  rollbackUlrCounterSlot,
+  validateCustomUlrSlot
 };

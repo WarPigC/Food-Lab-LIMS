@@ -14,7 +14,8 @@ export default function ReportModal({ job, onClose }) {
   const modal = useModal();
   const { user } = useContext(AuthContext);
   // Initialize reportType synchronously based on job data to prevent double-fetching
-  const initialType = job.sample?.nabl_type === 'Nabl' ? 'nabl' : 'non_nabl';
+  const hasNablReport = job.sample?.nabl_type === 'Nabl' || (job.sample?.nabl_type !== 'Hybrid' && Boolean(job.sample?.ulr_no));
+  const initialType = hasNablReport ? 'nabl' : 'non_nabl';
   const [reportType, setReportType] = useState(initialType);
   const [blob, setBlob] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -35,24 +36,20 @@ export default function ReportModal({ job, onClose }) {
 
   useEffect(() => {
     // If the modal is kept open but job changes, update the type
-    if (job.sample?.nabl_type === 'Nabl') setReportType('nabl');
+    if (hasNablReport) setReportType('nabl');
     else if (job.sample?.nabl_type === 'Non Nabl') setReportType('non_nabl');
-  }, [job._id, job.sample?.nabl_type]);
+  }, [job._id, hasNablReport, job.sample?.nabl_type]);
 
   const loadReport = React.useCallback(async () => {
     setLoading(true);
     setBlob(null);
     try {
-      const token = localStorage.getItem('token');
       // 1. Fetch Status
-      const statusRes = await axios.get(`${API_URL}/api/export/report/${job._id}/status?type=${reportType}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const statusRes = await axios.get(`${API_URL}/api/export/report/${job._id}/status?type=${reportType}`);
       setStatus(statusRes.data);
 
       // 2. Fetch Blob
       const blobRes = await axios.get(`${API_URL}/api/export/report/${job._id}?type=${reportType}&_t=${Date.now()}`, {
-        headers: { Authorization: `Bearer ${token}` },
         responseType: 'blob'
       });
       setBlob(blobRes.data);
@@ -98,10 +95,8 @@ export default function ReportModal({ job, onClose }) {
     formData.append('reportDoc', file);
 
     try {
-      const token = localStorage.getItem('token');
       await axios.post(`${API_URL}/api/export/report/${job._id}/upload?type=${reportType}`, formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
           'Content-Type': 'multipart/form-data'
         }
       });
@@ -127,10 +122,7 @@ export default function ReportModal({ job, onClose }) {
 
     setLoading(true);
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(`${API_URL}/api/export/report/${job._id}/revert?type=${reportType}`, {}, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.post(`${API_URL}/api/export/report/${job._id}/revert?type=${reportType}`, {});
       toast.success("Reverted to auto-generated report.");
       loadReport(); // Reload to fetch auto report
     } catch (err) {

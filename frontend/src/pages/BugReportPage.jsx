@@ -45,8 +45,6 @@ export default function BugReportPage() {
         severity,
         description: description.trim(),
         pageOrFeature
-      }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       toast.success("Feedback submitted successfully!");
       setStep('success');

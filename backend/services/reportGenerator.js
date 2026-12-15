@@ -466,7 +466,7 @@ const generateReport = async (job, reportType) => {
     return await generateWaterIso10500Report(job, reportType);
   }
 
-  const isNabl = reportType === 'nabl';
+  const isNabl = reportType === 'nabl' || (job.sample?.nabl_type !== 'Hybrid' && Boolean(job.sample?.ulr_no));
   const { testReportNo, registrationNo, isAmended, baseReportNo } = deriveReportFields(job.jobCode);
 
   const allRows = [];

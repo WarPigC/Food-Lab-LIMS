@@ -284,9 +284,7 @@ export default function ActivityLogsPage({
         setIsLoadingAllJobs(true);
         const separator = fetchUrl.includes("?") ? "&" : "?";
         axios
-          .get(`${fetchUrl}${separator}limit=1000`, {
-            headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-          })
+          .get(`${fetchUrl}${separator}limit=1000`)
           .then((res) => {
             setAllJobs(
               res.data.jobs || (Array.isArray(res.data) ? res.data : [])

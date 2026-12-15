@@ -208,6 +208,7 @@ describe('Cookie-Based Auth & CSRF Protection Suite', () => {
         .send({ email: testUser.email, password: userPassword });
 
       expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty('token');
       const cookies = res.headers['set-cookie'];
       expect(cookies).toBeDefined();
 
@@ -229,6 +230,7 @@ describe('Cookie-Based Auth & CSRF Protection Suite', () => {
         .send({ email: testUser.email, password: userPassword });
 
       expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty('token');
       const cookies = res.headers['set-cookie'];
       expect(cookies).toBeDefined();
 

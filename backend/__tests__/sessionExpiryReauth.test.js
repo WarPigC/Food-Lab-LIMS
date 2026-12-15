@@ -15,6 +15,7 @@ const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
+const cookieParser = require('cookie-parser');
 const User = require('../models/User');
 const authRoutes = require('../routes/authRoutes');
 const { protect } = require('../middlewares/authMiddleware');
@@ -39,6 +40,7 @@ describe('Session Expiry & Re-Auth System', () => {
 
     app = express();
     app.use(express.json());
+    app.use(cookieParser());
     app.use('/api/auth', authRoutes);
 
     // Protected test endpoint to test authMiddleware
@@ -64,12 +66,18 @@ describe('Session Expiry & Re-Auth System', () => {
         });
 
       expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('token');
+      expect(res.body).not.toHaveProperty('token');
       expect(res.body.email).toBe(testUser.email);
       expect(res.body.role).toBe('ADMIN_OFFICER');
 
+      // Extract token from httpOnly Set-Cookie header
+      const cookies = res.headers['set-cookie'] || [];
+      const tokenCookie = cookies.find((c) => c.startsWith('token='));
+      expect(tokenCookie).toBeDefined();
+      const rawToken = tokenCookie.split(';')[0].replace('token=', '');
+
       // Verify token decoded claims
-      const decoded = jwt.verify(res.body.token, process.env.JWT_SECRET);
+      const decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
       expect(decoded.id).toBe(testUser._id.toString());
       // Check expiration is roughly 12 hours from now
       const expiresInSec = decoded.exp - decoded.iat;
@@ -154,12 +162,15 @@ describe('Session Expiry & Re-Auth System', () => {
           password: userPassword
         });
 
-      const freshToken = renewRes.body.token;
+      const cookies = renewRes.headers['set-cookie'] || [];
+      const tokenCookie = cookies.find((c) => c.startsWith('token='));
+      expect(tokenCookie).toBeDefined();
+      const freshToken = tokenCookie.split(';')[0].replace('token=', '');
 
-      // Step 2: Use fresh token to call protected route
+      // Step 2: Use fresh token cookie to call protected route
       const res = await request(app)
         .get('/api/test-protected')
-        .set('Authorization', `Bearer ${freshToken}`);
+        .set('Cookie', [`token=${freshToken}`]);
 
       expect(res.status).toBe(200);
       expect(res.body.message).toBe('Success');
