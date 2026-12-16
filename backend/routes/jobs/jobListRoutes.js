@@ -9,6 +9,7 @@ const { protect } = require('../../middlewares/authMiddleware');
 const { authorize } = require('../../middlewares/roleMiddleware');
 const { cacheMiddleware } = require('../../utils/serverCache');
 const { validateCustomUlrSlot } = require('../../utils/ulrService');
+const { getLegacyReviewCutoffDate } = require('../../config/reviewConfig');
 
 // GET /api/jobs/validate-ulr?number=26
 // Validates a custom ULR counter number: checks duplicate + sequencing rules
@@ -63,6 +64,8 @@ const RECENT_ACTIVITY_EVENTS = [
   'JOB_RETURNED',
   'JOB_HELD',
   'JOB_CANCELLED',
+  'JOB_MOVED_TO_REVIEW',
+  'JOB_FINALIZED',
   'MONITOR_WITHDRAW',
   'MONITOR_SPLIT',
   'SAMPLE_TRANSFER_INITIATED',
@@ -109,7 +112,10 @@ function resolveActionType(event, message) {
     case 'TEST_REVIEWED':
       return (message && /reassign/i.test(message)) ? 'REASSIGNED' : 'APPROVED';
     case 'JOB_REVIEW_APPROVED':
+    case 'JOB_FINALIZED':
       return 'APPROVED';
+    case 'JOB_MOVED_TO_REVIEW':
+      return 'REVIEW';
     case 'JOB_RETURNED':
       return 'RETURNED';
     case 'JOB_CREATED':
@@ -221,19 +227,24 @@ router.get('/recent-activity', protect, authorize('ADMIN', 'ADMIN_OFFICER', 'HEA
         .lean();
 
       fallbackJobs.forEach(fj => {
+        const isReview = fj.status === 'REVIEW';
         const isCompleted = fj.status === 'COMPLETED' ||
-          (fj.distribution?.micro?.status === 'COMPLETED' && fj.distribution?.chemical?.status === 'COMPLETED');
-        const action = isCompleted ? 'APPROVED' : fj.status === 'ON_HOLD' ? 'HELD' : 'CREATED';
+          (fj.status === 'ACTIVE' &&
+            (!fj.distribution?.micro?.required || fj.distribution?.micro?.status === 'COMPLETED') &&
+            (!fj.distribution?.chemical?.required || fj.distribution?.chemical?.status === 'COMPLETED'));
+        const action = isCompleted ? 'APPROVED' : isReview ? 'REVIEW' : fj.status === 'ON_HOLD' ? 'HELD' : 'CREATED';
         const client = fj.customer?.customer_name || fj.clientName || 'Client';
         const msg = isCompleted
           ? `Job ${fj.jobCode} completed and verified`
+          : isReview
+          ? `Job ${fj.jobCode} is awaiting final review`
           : fj.status === 'ON_HOLD'
           ? `Job ${fj.jobCode} is currently on hold`
           : `Job ${fj.jobCode} created for ${client}`;
 
         activityList.push({
           _id: `synth-${fj._id.toString()}`,
-          event: isCompleted ? 'JOB_COMPLETED' : fj.status === 'ON_HOLD' ? 'JOB_HELD' : 'JOB_CREATED',
+          event: isCompleted ? 'JOB_COMPLETED' : isReview ? 'JOB_MOVED_TO_REVIEW' : fj.status === 'ON_HOLD' ? 'JOB_HELD' : 'JOB_CREATED',
           action,
           message: msg,
           jobCode: fj.jobCode,
@@ -272,20 +283,27 @@ router.get('/stats', protect, async (req, res) => {
     }
     const totalJobs = await Job.countDocuments(baseQuery);
     
-    // A completed job is one where all required distributions are COMPLETED
+    // A completed job is one with status COMPLETED, or a legacy ACTIVE job where all required distributions are COMPLETED.
+    // Jobs in REVIEW are NOT counted as completed yet.
     const completedJobs = await Job.countDocuments({
       ...baseQuery,
-      $and: [
+      $or: [
+        { status: 'COMPLETED' },
         {
-          $or: [
-            { 'distribution.micro.required': false },
-            { 'distribution.micro.status': 'COMPLETED' }
-          ]
-        },
-        {
-          $or: [
-            { 'distribution.chemical.required': false },
-            { 'distribution.chemical.status': 'COMPLETED' }
+          status: 'ACTIVE',
+          $and: [
+            {
+              $or: [
+                { 'distribution.micro.required': false },
+                { 'distribution.micro.status': 'COMPLETED' }
+              ]
+            },
+            {
+              $or: [
+                { 'distribution.chemical.required': false },
+                { 'distribution.chemical.status': 'COMPLETED' }
+              ]
+            }
           ]
         }
       ]
@@ -389,11 +407,35 @@ router.get('/monitoring', protect, authorize('HEAD', 'ADMIN'), async (req, res) 
   }
 });
 
+// GET /api/jobs/review-config
+// Returns legacy review cutoff configuration for UI eligibility checks
+router.get('/review-config', protect, (req, res) => {
+  res.json({
+    legacyCutoffDate: getLegacyReviewCutoffDate().toISOString()
+  });
+});
+
 // Get jobs with cursor-based pagination
 router.get('/', protect, async (req, res) => {
   try {
     let query = {};
-    if (req.query.includeCancelled !== 'true') {
+    if (req.query.status) {
+      const requestedStatus = String(req.query.status).toUpperCase();
+      if (requestedStatus === 'COMPLETED') {
+        query.$or = [
+          { status: 'COMPLETED' },
+          {
+            status: 'ACTIVE',
+            $and: [
+              { $or: [{ 'distribution.micro.required': false }, { 'distribution.micro.status': 'COMPLETED' }] },
+              { $or: [{ 'distribution.chemical.required': false }, { 'distribution.chemical.status': 'COMPLETED' }] }
+            ]
+          }
+        ];
+      } else {
+        query.status = requestedStatus;
+      }
+    } else if (req.query.includeCancelled !== 'true') {
       query.status = { $nin: ['CANCELLED', 'ON_HOLD'] };
     }
 
@@ -503,11 +545,14 @@ router.get('/', protect, async (req, res) => {
 
     const jobs = await Job.find(query)
       .populate('createdBy', 'name email')
-      .populate('parameters.parameterId', 'name unit type')
+      .populate('parameters.parameterId', 'name unit type nablScope')
       .populate('distribution.micro.assignedHead', 'name email')
       .populate('distribution.chemical.assignedHead', 'name email')
+      .populate('reviewer.userId', 'name role department')
+      .populate('signatories.chemical.userId', 'name role department')
+      .populate('signatories.micro.userId', 'name role department')
       .populate('history.by', 'name')
-      .populate('siblingJobId', 'sampleTransferState distribution headApproval jobCode sample')
+      .populate('siblingJobId', 'sampleTransferState distribution headApproval jobCode sample status')
       .sort({ _id: -1 })
       .limit(limit + 1);  // fetch one extra to check if there are more
 

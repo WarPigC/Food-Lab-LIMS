@@ -18,7 +18,8 @@ const { audit } = require('../../utils/auditLogger');
 const { computeDelta, applyAdditions, applyRemovals, invalidateCustomReports } = require('../../utils/parameterDelta');
 const { buildJobCode, getNextSerial, getNextUlr } = require('../../utils/serialUtils');
 const { isSampleHandoverRequired } = require('../../utils/sampleUtils');
-const { attemptUlrAssignment, reserveUlrSlot, rollbackUlrCounterSlot, validateCustomUlrSlot } = require('../../utils/ulrService');
+const { attemptUlrAssignment, isJobFullyTested, reserveUlrSlot, rollbackUlrCounterSlot, validateCustomUlrSlot } = require('../../utils/ulrService');
+const { syncJobsToReviewOnTestingComplete } = require('../../utils/hybridReviewHelper');
 
 /**
  * Helper to resolve parameter snapshotting from Special Profiles
@@ -506,8 +507,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
     const isMicroDone = !job.distribution.micro.required || job.distribution.micro.status === 'COMPLETED';
     const isChemicalDone = !job.distribution.chemical.required || job.distribution.chemical.status === 'COMPLETED';
 
-    if (isMicroDone && isChemicalDone) {
-      return res.status(400).json({ message: 'Job is complete and immutable.' });
+    if (['REVIEW', 'COMPLETED', 'CANCELLED'].includes(job.status) || (isMicroDone && isChemicalDone)) {
+      return res.status(400).json({ message: 'Job is in review or complete and immutable.' });
     }
 
     let wasOnHold = false;
@@ -804,10 +805,12 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
       if (job.pendingParamAmendments?.status === 'NONE') {
         const allInstances = await TestInstance.find({ jobId: job._id }).populate('createdBy', 'department');
         const isDeptCompleted = (deptName) => {
-          const deptInstances = allInstances.filter(i => {
-            const instDept = i.department?.toLowerCase() || i.createdBy?.department?.toLowerCase() || (i.testCode?.includes('-1') ? 'micro' : i.testCode?.includes('-2') ? 'chemical' : '');
-            return instDept === deptName.toLowerCase();
-          });
+          const deptInstances = allInstances
+            .filter(i => {
+              const instDept = i.department?.toLowerCase() || i.createdBy?.department?.toLowerCase() || (i.testCode?.includes('-1') ? 'micro' : i.testCode?.includes('-2') ? 'chemical' : '');
+              return instDept === deptName.toLowerCase();
+            })
+            .filter(i => i.status !== 'CANCELLED');
           if (deptInstances.length === 0) return false;
           return deptInstances.every(i => i.status === 'COMPLETED');
         };
@@ -817,24 +820,6 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
         }
         if (job.distribution?.chemical?.required && isDeptCompleted('chemical')) {
           job.distribution.chemical.status = 'COMPLETED';
-        }
-
-        // Attempt ULR assignment if now fully tested
-        await attemptUlrAssignment(job, req.user);
-
-        // Conclusive timeline logging: When job reaches completed state
-        const microDone = !job.distribution?.micro?.required || job.distribution?.micro?.status === 'COMPLETED';
-        const chemDone = !job.distribution?.chemical?.required || job.distribution?.chemical?.status === 'COMPLETED';
-        const hasRequired = job.distribution?.micro?.required || job.distribution?.chemical?.required;
-        const isJobConcluded = hasRequired && microDone && chemDone;
-
-        const hasCompletedHistory = (job.history || []).some(h => h.action === 'COMPLETED');
-        if (isJobConcluded && !hasCompletedHistory) {
-          job.history.push({
-            action: 'COMPLETED',
-            note: 'All tests approved',
-            timestamp: new Date()
-          });
         }
       }
     }
@@ -965,6 +950,12 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
 
     await job.save();
     pendingUlrRollback = null;
+
+    // If parameter removal / amendment resolution concluded testing on an ACTIVE job, transition into REVIEW
+    const hasReqDept = Boolean(job.distribution?.micro?.required || job.distribution?.chemical?.required);
+    if (!wasOnHold && job.status === 'ACTIVE' && hasReqDept && isJobFullyTested(job)) {
+      await syncJobsToReviewOnTestingComplete(job, req.user, { io: req.app.get('io') });
+    }
 
     // Audit log with before/after diff
     const hasParamChanges2 = paramDelta && (paramDelta.added.length > 0 || paramDelta.removed.length > 0);

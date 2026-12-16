@@ -159,10 +159,11 @@ describe('Review & ULR Service Hardening', () => {
     expect(res.body.status).toBe('COMPLETED');
 
     const updatedJob = await Job.findById(jobId).lean();
+    expect(updatedJob.status).toBe('REVIEW');
     expect(updatedJob.specialProfiles.waterIso10500).toEqual({ enabled: false, variant: null });
     expect(updatedJob.distribution.chemical.status).toBe('COMPLETED');
     expect(updatedJob.sample.ulr_no).toBe(`TC-12434${yy}00000101`);
-    expect(updatedJob.history.map((h) => h.action)).toEqual(['ULR_ASSIGNED', 'COMPLETED']);
+    expect(updatedJob.history.map((h) => h.action)).toEqual(['ULR_ASSIGNED', 'MOVED_TO_REVIEW']);
   });
 
   it('rolls back TestInstance and UlrCounter, and logs stack trace to SystemLog when job.save() fails', async () => {
