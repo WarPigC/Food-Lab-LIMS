@@ -38,7 +38,8 @@ const jobSchema = new mongoose.Schema({
     name: { type: String },
     type: { type: String, enum: ['Micro', 'Chemical'] },
     unit: { type: String },
-    specification: { type: String, default: '' }
+    specification: { type: String, default: '' },
+    nablScope: { type: String, enum: ['nabl', 'non_nabl'], default: 'non_nabl' }
   }],
   pendingParamAmendments: {
     status: {
@@ -51,7 +52,8 @@ const jobSchema = new mongoose.Schema({
       name: { type: String },
       type: { type: String, enum: ['Micro', 'Chemical'] },
       unit: { type: String },
-      specification: { type: String, default: '' }
+      specification: { type: String, default: '' },
+      nablScope: { type: String, enum: ['nabl', 'non_nabl'], default: 'non_nabl' }
     }],
     rejectionReason: { type: String, default: '' },
     submittedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },

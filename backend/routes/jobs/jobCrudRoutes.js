@@ -8,7 +8,9 @@ const User = require('../../models/User');
 const UlrCounter = require('../../models/UlrCounter');
 const SampleCounter = require('../../models/SampleCounter');
 const SpecialProfile = require('../../models/SpecialProfile');
+const Parameter = require('../../models/Parameter');
 const { ensureSpecialProfileByKey } = require('../../utils/specialProfileSeeder');
+const { hydrateParameterNablScope } = require('../../utils/parameterUtils');
 const { protect } = require('../../middlewares/authMiddleware');
 const { authorize } = require('../../middlewares/roleMiddleware');
 const { createNotification, notifyAdmins, notifyAdminOfficers } = require('../../utils/notifier');
@@ -112,7 +114,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
       }));
     params = [...params, ...faParams];
   }
-  return params;
+  return await hydrateParameterNablScope(params, Parameter);
 };
 
 /**
@@ -615,6 +617,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
       const profilesForResolution = activeSpecial || job.specialProfiles;
       if (profilesForResolution) {
         resolvedParameters = await resolveProfileParameters(resolvedParameters, profilesForResolution);
+      } else {
+        resolvedParameters = await hydrateParameterNablScope(resolvedParameters, Parameter);
       }
     }
 
@@ -645,7 +649,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
             name: p.name,
             type: p.type,
             unit: p.unit,
-            specification: p.specification || ''
+            specification: p.specification || '',
+            nablScope: p.nablScope || 'non_nabl'
           })),
           rejectionReason: '',
           submittedBy: req.user._id,
@@ -913,6 +918,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
           let resolvedSibParams = siblingParams;
           if (siblingSpecial) {
             resolvedSibParams = await resolveProfileParameters(resolvedSibParams, siblingSpecial);
+          } else {
+            resolvedSibParams = await hydrateParameterNablScope(resolvedSibParams, Parameter);
           }
           sibling.parameters = resolvedSibParams;
           if (siblingGroupMeta !== undefined) sibling.groupMetadata = siblingGroupMeta;

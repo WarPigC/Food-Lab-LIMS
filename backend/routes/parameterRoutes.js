@@ -4,7 +4,7 @@ const Parameter = require('../models/Parameter');
 const Job = require('../models/Job');
 const { protect } = require('../middlewares/authMiddleware');
 const { cacheMiddleware, invalidateByPrefix } = require('../utils/serverCache');
-const { buildFlexibleParamRegex } = require('../utils/parameterUtils');
+const { buildFlexibleParamRegex, parseNablScope } = require('../utils/parameterUtils');
 
 // Get all parameters, optionally search by name (ranked by relevance)
 router.get('/', protect, cacheMiddleware('parameters'), async (req, res) => {
@@ -65,9 +65,14 @@ router.get('/', protect, cacheMiddleware('parameters'), async (req, res) => {
 // Add a new parameter
 router.post('/', protect, async (req, res) => {
   try {
-    const { name, type, unit, specification } = req.body;
+    const { name, type, unit, specification, nablScope } = req.body;
     if (!name || !type || !unit) {
       return res.status(400).json({ message: 'name, type, and unit are all required' });
+    }
+
+    const parsedScope = parseNablScope(nablScope, 'non_nabl');
+    if (!parsedScope) {
+      return res.status(400).json({ message: "nablScope must be 'nabl' or 'non_nabl'" });
     }
 
     const trimmedName = name.trim();
@@ -93,7 +98,8 @@ router.post('/', protect, async (req, res) => {
       type, 
       unit: trimmedUnit, 
       s_no, 
-      specification: specification || '' 
+      specification: specification || '',
+      nablScope: parsedScope
     });
     invalidateByPrefix('parameters');
     res.status(201).json(parameter);
@@ -109,11 +115,18 @@ router.post('/', protect, async (req, res) => {
 // Update a parameter
 router.put('/:id', protect, async (req, res) => {
   try {
-    const { name, type, unit, specification } = req.body;
+    const { name, type, unit, specification, nablScope } = req.body;
     const parameterId = req.params.id;
 
     // Build update object
     const updateData = {};
+    if (nablScope !== undefined) {
+      const parsedScope = parseNablScope(nablScope, null);
+      if (!parsedScope) {
+        return res.status(400).json({ message: "nablScope must be 'nabl' or 'non_nabl'" });
+      }
+      updateData.nablScope = parsedScope;
+    }
     if (unit !== undefined) {
       const trimmedUnit = unit.trim();
       if (!trimmedUnit) {

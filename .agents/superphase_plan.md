@@ -1535,6 +1535,8 @@ The implementation is structured into two clean stages:
 > ✅ Completed (commits `604de93`, `6ba7e1f`). Full hardening delivered: Root Auth Gate, dual-mode authentication supporting both httpOnly session cookies and Bearer headers, double-submit cookie CSRF protection on mutating endpoints, WebSocket cookie parsing, and in-place ReAuthModal renewal. All 134 Jest backend tests (including 17 dedicated cookie, CSRF, and security-header test cases in `backend/__tests__/cookieCsrfAuth.test.js`) and 42 Playwright frontend tests passing with zero regressions.
 >
 > **Follow-up Refactor (commit `ac4e194`, 2026-11-20: improved loading time)**: Collapsed the `React.lazy(() => import('./AuthenticatedApp'))` wrapper (`AuthenticatedApp.jsx` deleted) back into `frontend/src/App.jsx` with `ProtectedRoute` and wildcard unauthenticated `<Navigate to="/login" replace />` redirect, and updated `frontend/src/context/AuthContext.jsx` to synchronously hydrate `user` from `localStorage` + `jwtDecode` on initial mount (`loading` initialized to `false`, background `job-groups` sync for `ADMIN_OFFICER`) to eliminate initial loading-screen flicker.
+>
+> **Cookie-Only Cleanup (commit `fa45edcd`, 2026-12-15: ulr bug + SP-3 P17)**: Completed the frontend transition to cookie-only auth by removing `token` / `jwtDecode` from `AuthContext.jsx` (`localStorage.removeItem('token')`) and stripping manual `Authorization` headers across frontend components.
 
 ---
 
@@ -1557,7 +1559,7 @@ The implementation is structured into two clean stages:
 | SP3.P17b.4 | **Production data repair & runbook**: Created `backend/scripts/fixProdWaterIsoVariants.js` (dry-run by default; `--prod`, `--apply`, `--skip-stuck`) and documented prod log diagnostics in `.agents/rules/Diagnosing with SystemLogs.md` | ✅ Complete |
 | SP3.P17b.5 | **Hardening test suite & regression verification**: Added `backend/__tests__/reviewHardening.test.js` (5 test cases); verified all 16 backend Jest suites (139/139 tests) pass | ✅ Complete |
 
-> ✅ Completed (commit `5232bfa`, 2026-12-01). Files created: `backend/__tests__/reviewHardening.test.js`, `backend/scripts/fixProdWaterIsoVariants.js`, `.agents/rules/Diagnosing with SystemLogs.md`. Files modified: `backend/utils/ulrService.js`, `backend/routes/tests/testResultRoutes.js`. Verified 16 backend Jest suites (139/139 tests) passing.
+> ✅ Completed (commits `5232bfa`, `fa45edcd`). Files created: `backend/__tests__/reviewHardening.test.js`, `backend/scripts/fixProdWaterIsoVariants.js`, `backend/scripts/fixNonNablWithUlr.js`, `.agents/rules/Diagnosing with SystemLogs.md`. Files modified: `backend/utils/ulrService.js`, `backend/utils/serialUtils.js`, `backend/routes/tests/testResultRoutes.js`, `backend/routes/jobs/jobCrudRoutes.js`. Verified 16 backend Jest suites (139/139 tests) passing.
 
 ---
 

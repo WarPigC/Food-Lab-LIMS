@@ -71,6 +71,7 @@ export default function GroupSettings() {
     name: "",
     type: "Chemical",
     unit: "",
+    nablScope: "non_nabl",
   });
 
   const handleEditSpecification = async (p) => {
@@ -362,9 +363,10 @@ export default function GroupSettings() {
           name: trimmedName,
           type: newParam.type,
           unit: trimmedUnit,
+          nablScope: newParam.nablScope || "non_nabl",
         },
       );
-      setNewParam({ name: "", type: "Chemical", unit: "" });
+      setNewParam({ name: "", type: "Chemical", unit: "", nablScope: "non_nabl" });
       setIsAddingParam(false);
       invalidateCache(CACHE_KEYS.GLOBAL_PARAMS);
       fetchData();
@@ -1122,6 +1124,16 @@ export default function GroupSettings() {
                       padding: "0.75rem 1rem",
                       textAlign: "center",
                       borderBottom: "1px solid var(--color-border)",
+                      width: "120px",
+                    }}
+                  >
+                    NABL Status
+                  </th>
+                  <th
+                    style={{
+                      padding: "0.75rem 1rem",
+                      textAlign: "center",
+                      borderBottom: "1px solid var(--color-border)",
                       width: "60px",
                     }}
                   >
@@ -1252,6 +1264,38 @@ export default function GroupSettings() {
                           {p.specification ? "Edit" : "Set Spec"}
                         </button>
                       </td>
+                      <td style={{ padding: "0.75rem 1rem", textAlign: "center" }}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateGlobalParameter(
+                              p._id,
+                              "nablScope",
+                              p.nablScope === "nabl" ? "non_nabl" : "nabl",
+                            )
+                          }
+                          title="Toggle NABL / Non-NABL status globally"
+                          style={{
+                            padding: "0.28rem 0.65rem",
+                            borderRadius: "999px",
+                            fontSize: "0.75rem",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            border: p.nablScope === "nabl"
+                              ? "1px solid #93C5FD"
+                              : "1px solid var(--color-border)",
+                            backgroundColor: p.nablScope === "nabl"
+                              ? "#DBEAFE"
+                              : "var(--color-surface-hover)",
+                            color: p.nablScope === "nabl"
+                              ? "#1D4ED8"
+                              : "var(--color-text-muted)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {p.nablScope === "nabl" ? "NABL" : "Non-NABL"}
+                        </button>
+                      </td>
                       <td
                         style={{ padding: "0.75rem 1rem", textAlign: "center" }}
                       >
@@ -1273,7 +1317,7 @@ export default function GroupSettings() {
                 {visibleGlobalParams.length === 0 && (
                   <tr>
                     <td
-                      colSpan="5"
+                      colSpan="6"
                       style={{
                         padding: "2rem",
                         textAlign: "center",
@@ -1353,6 +1397,22 @@ export default function GroupSettings() {
                   borderRadius: "var(--radius-sm)",
                 }}
               />
+              <select
+                value={newParam.nablScope || "non_nabl"}
+                onChange={(e) =>
+                  setNewParam({ ...newParam, nablScope: e.target.value })
+                }
+                style={{
+                  flex: 1,
+                  padding: "0.5rem",
+                  fontSize: "0.9rem",
+                  border: "1px solid var(--color-border)",
+                  borderRadius: "var(--radius-sm)",
+                }}
+              >
+                <option value="non_nabl">Non-NABL</option>
+                <option value="nabl">NABL</option>
+              </select>
               <button
                 onClick={handleAddGlobalParameter}
                 style={{
