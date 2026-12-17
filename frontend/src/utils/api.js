@@ -4,6 +4,8 @@ import axios from 'axios';
 axios.defaults.withCredentials = true;
 
 // Configure automatic double-submit CSRF cookie reading and header transmission
+// Enabled cross-origin only in local dev (localhost:5173 -> localhost:5000); prod uses strict same-origin default
+axios.defaults.withXSRFToken = !import.meta.env.PROD;
 axios.defaults.xsrfCookieName = 'XSRF-TOKEN';
 axios.defaults.xsrfHeaderName = 'X-XSRF-TOKEN';
 

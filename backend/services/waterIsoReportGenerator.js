@@ -4,7 +4,9 @@ const path = require('path');
 
 const {
   deriveReportFields,
-  formatSignatoryName,
+  DEFAULT_ABBREVIATIONS_TEXT,
+  DEFAULT_NOTES_TEXT,
+  resolveReportSignatories,
 } = require('./reportGenerator');
 
 const templatePath = path.join(__dirname, '../assets/templates/waterIso10500Template.docx');
@@ -209,11 +211,62 @@ const generateWaterIso10500Report = async (job, reportType) => {
     docXml = docXml.split(token).join(val);
   }
 
-  // Format Signatures table (clean 3-column borderless table with cantSplit that fits on Page 8)
-  const analystName = formatSignatoryName(job.assignedAnalyst?.name || job.assignedAnalyst, 'Ms. Diksha Dwivedi');
-  const dist = job.distribution || {};
-  const chemHead = formatSignatoryName(dist.chemical?.assignedHead?.name, 'Ms. Monika Pali');
-  const microHead = formatSignatoryName(dist.micro?.assignedHead?.name, 'Ms. Jyoti Pathak');
+  // Inject custom notes if provided and different from template default
+  const customNotes = typeof job.notes === 'string' ? job.notes.trim() : '';
+  const normDefaultNotes = DEFAULT_NOTES_TEXT.replace(/\s+/g, ' ').trim();
+  const normCustomNotes = customNotes.replace(/\s+/g, ' ').trim();
+  if (customNotes && normCustomNotes !== normDefaultNotes) {
+    const noteLines = customNotes.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim() !== '');
+    if (noteLines.length > 0) {
+      const abbrIdx = docXml.indexOf('Abbreviations used:');
+      const noteTextIdx = abbrIdx !== -1 ? docXml.lastIndexOf('NOTE:', abbrIdx) : docXml.indexOf('NOTE:');
+      const dupIdx = noteTextIdx !== -1 ? docXml.indexOf('Duplicate report will be issued on chargeable basis.', noteTextIdx) : -1;
+      if (noteTextIdx !== -1 && dupIdx !== -1 && (abbrIdx === -1 || dupIdx < abbrIdx)) {
+        const blockStart = Math.max(docXml.lastIndexOf('<w:p ', noteTextIdx), docXml.lastIndexOf('<w:p>', noteTextIdx));
+        const dupEnd = docXml.indexOf('</w:p>', dupIdx);
+        if (blockStart !== -1 && dupEnd !== -1) {
+          const blockEnd = dupEnd + '</w:p>'.length;
+          const firstBlock = docXml.slice(blockStart, blockEnd);
+          const pPrMatch = firstBlock.match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
+          const pPr = pPrMatch ? pPrMatch[0] : '';
+          const noteValueRuns = noteLines
+            .map((line) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`)
+            .join('<w:r><w:br/></w:r>');
+          const replacementPara = `<w:p>${pPr}<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:b/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">NOTE: </w:t></w:r>${noteValueRuns}</w:p>`;
+          docXml = docXml.slice(0, blockStart) + replacementPara + docXml.slice(blockEnd);
+        }
+      }
+    }
+  }
+
+  // Inject custom abbreviations if provided and different from template default
+  const customAbbr = typeof job.abbreviations === 'string' ? job.abbreviations.trim() : '';
+  const normDefaultAbbr = DEFAULT_ABBREVIATIONS_TEXT.replace(/\s+/g, ' ').trim();
+  const normCustomAbbr = customAbbr.replace(/\s+/g, ' ').trim();
+  if (customAbbr && normCustomAbbr !== normDefaultAbbr) {
+    const abbrLines = customAbbr.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim() !== '');
+    if (abbrLines.length > 0) {
+      const valueRuns = abbrLines
+        .map((line) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`)
+        .join('<w:r><w:br/></w:r>');
+
+      docXml = docXml.replace(
+        /<w:p[^>]*>(?:(?!<\/w:p>)[\s\S])*?Abbreviations used:(?:(?!<\/w:p>)[\s\S])*?<\/w:p>/,
+        (paraXml) => {
+          const pPrMatch = paraXml.match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
+          const pPr = pPrMatch ? pPrMatch[0] : '';
+          return `<w:p>${pPr}<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:b/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">Abbreviations used: </w:t></w:r>${valueRuns}</w:p>`;
+        }
+      );
+    }
+  }
+
+  // Format Signatures table (clean 3-column borderless table with cantSplit that fits on Page 8; designations fixed)
+  const {
+    reviewerName: analystName,
+    chemSignatoryName: chemHead,
+    microSignatoryName: microHead,
+  } = resolveReportSignatories(job);
 
   const signaturesTableXml = `<w:tbl>
   <w:tblPr>

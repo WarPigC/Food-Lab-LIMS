@@ -5,6 +5,7 @@ import ActivityLogsPage from './ActivityLogsPage';
 
 import Dashboard from "./AdminOfficer/AdminOfficerStats";
 import Jobs from "./AdminOfficer/JobsPage";
+import ReviewPage from "./AdminOfficer/ReviewPage";
 import UsersPage from "./AdminOfficer/UsersPage";
 import API_URL from "../utils/api";
 
@@ -25,6 +26,7 @@ export default function AdminOfficerDashboard() {
     <Routes>
       <Route path="/" element={<Dashboard />} />
       <Route path="/jobs" element={<Jobs />} />
+      <Route path="/review" element={<ReviewPage />} />
 
       <Route path="/audit" element={<Audit />} />
       <Route path="/users" element={<UsersPage />} />

@@ -102,6 +102,15 @@ export const setupApiMocks = async (page, overrides = {}) => {
       });
     }
 
+    // Review config (legacy cutoff)
+    if (url.includes('/api/jobs/review-config')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ legacyCutoffDate: '2026-12-20T00:00:00.000Z' }),
+      });
+    }
+
     // Recent Activity
     if (url.includes('/api/jobs/recent-activity')) {
       return route.fulfill({

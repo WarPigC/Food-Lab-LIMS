@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
+import ReactDOM from 'react-dom';
 import { X, Download, UploadCloud, RotateCcw, FileText, AlertCircle, CheckCircle, User, Clock } from 'lucide-react';
 import axios from 'axios';
 import API_URL from '../utils/api';
@@ -9,10 +10,11 @@ import Spinner from './Spinner';
 import { useToast } from '../hooks/useToast';
 import { useModal } from '../hooks/useModal';
 
-export default function ReportModal({ job, onClose }) {
+export default function ReportModal({ job, onClose, zIndex = 1000 }) {
   const toast = useToast();
   const modal = useModal();
   const { user } = useContext(AuthContext);
+  const canEditCustomReport = user?.role === 'ADMIN_OFFICER' || user?.role === 'HEAD';
   // Initialize reportType synchronously based on job data to prevent double-fetching
   const hasNablReport = job.sample?.nabl_type === 'Nabl' || (job.sample?.nabl_type !== 'Hybrid' && Boolean(job.sample?.ulr_no));
   const initialType = hasNablReport ? 'nabl' : 'non_nabl';
@@ -21,6 +23,7 @@ export default function ReportModal({ job, onClose }) {
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [confirmingRevert, setConfirmingRevert] = useState(false);
   const fileInputRef = useRef(null);
 
   const isHybrid = job.sample?.nabl_type === 'Hybrid';
@@ -29,6 +32,7 @@ export default function ReportModal({ job, onClose }) {
   const siblingComplete = (() => {
     if (!isHybridNabl) return true;
     const sib = job.siblingJobId;
+    if (['REVIEW', 'COMPLETED'].includes(sib?.status)) return true;
     const microOk = !sib?.distribution?.micro?.required || sib?.distribution?.micro?.status === 'COMPLETED';
     const chemOk = !sib?.distribution?.chemical?.required || sib?.distribution?.chemical?.status === 'COMPLETED';
     return microOk && chemOk;
@@ -111,15 +115,8 @@ export default function ReportModal({ job, onClose }) {
     }
   };
 
-  const handleRevert = async () => {
-    const confirmed = await modal.confirm({
-      title: 'Revert to Auto-Generated Report',
-      body: 'Are you sure you want to revert to the auto-generated report? This will permanently delete the custom uploaded report.',
-      variant: 'danger',
-      confirmLabel: 'Revert Report',
-    });
-    if (!confirmed) return;
-
+  const executeRevert = async () => {
+    setConfirmingRevert(false);
     setLoading(true);
     try {
       await axios.post(`${API_URL}/api/export/report/${job._id}/revert?type=${reportType}`, {});
@@ -132,11 +129,30 @@ export default function ReportModal({ job, onClose }) {
     }
   };
 
+  const handleRevert = async () => {
+    // When stacked over an open modal.custom (zIndex >= 10000), ModalContext's single-slot
+    // queue cannot render a second modal on top, so use the inline confirmation bar instead.
+    if (zIndex >= 10000) {
+      setConfirmingRevert(true);
+      return;
+    }
+
+    const confirmed = await modal.confirm({
+      title: 'Revert to Auto-Generated Report',
+      body: 'Are you sure you want to revert to the auto-generated report? This will permanently delete the custom uploaded report.',
+      variant: 'danger',
+      confirmLabel: 'Revert Report',
+    });
+    if (!confirmed) return;
+
+    await executeRevert();
+  };
+
   // Format date helper
   const formatDate = formatDateTime;
 
-  return (
-    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 1000, display: 'flex', flexDirection: 'column' }}>
+  return ReactDOM.createPortal(
+    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex, display: 'flex', flexDirection: 'column' }}>
 
       {/* Hidden File Input */}
       <input type="file" ref={fileInputRef} style={{ display: 'none' }} accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={handleFileChange} />
@@ -145,7 +161,7 @@ export default function ReportModal({ job, onClose }) {
       <div style={{ backgroundColor: 'white', padding: '1rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', flexWrap: 'wrap', gap: '1rem' }}>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <button onClick={onClose} style={{ background: 'var(--color-surface-hover)', border: '1px solid var(--color-border)', borderRadius: '50%', width: '36px', height: '36px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+          <button onClick={onClose} aria-label="Close report" style={{ background: 'var(--color-surface-hover)', border: '1px solid var(--color-border)', borderRadius: '50%', width: '36px', height: '36px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
             <X size={18} />
           </button>
           <div>
@@ -174,9 +190,11 @@ export default function ReportModal({ job, onClose }) {
             <Download size={16} /> Download DOCX
           </button>
 
-          <button onClick={handleUploadClick} disabled={uploading} style={{ padding: '0.6rem 1rem', background: 'white', color: 'var(--color-text-main)', border: '1px solid var(--color-border)', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
-            <UploadCloud size={16} /> {uploading ? 'Uploading...' : 'Upload Custom'}
-          </button>
+          {canEditCustomReport && (
+            <button onClick={handleUploadClick} disabled={uploading} style={{ padding: '0.6rem 1rem', background: 'white', color: 'var(--color-text-main)', border: '1px solid var(--color-border)', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
+              <UploadCloud size={16} /> {uploading ? 'Uploading...' : 'Upload Custom'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -198,10 +216,22 @@ export default function ReportModal({ job, onClose }) {
             </div>
           </div>
 
-          {status.isCustom && (
-            <button onClick={handleRevert} style={{ padding: '0.4rem 0.8rem', background: 'white', color: '#DC2626', border: '1px solid #FECACA', borderRadius: '6px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', fontWeight: 600 }}>
-              <RotateCcw size={14} /> Revert to Original
-            </button>
+          {canEditCustomReport && status.isCustom && (
+            confirmingRevert ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#991B1B' }}>Permanently delete custom report?</span>
+                <button onClick={executeRevert} style={{ padding: '0.35rem 0.75rem', background: '#DC2626', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 600 }}>
+                  Confirm Revert
+                </button>
+                <button onClick={() => setConfirmingRevert(false)} style={{ padding: '0.35rem 0.75rem', background: 'white', color: '#374151', border: '1px solid #D1D5DB', borderRadius: '6px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 500 }}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button onClick={handleRevert} style={{ padding: '0.4rem 0.8rem', background: 'white', color: '#DC2626', border: '1px solid #FECACA', borderRadius: '6px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', fontWeight: 600 }}>
+                <RotateCcw size={14} /> Revert to Original
+              </button>
+            )
           )}
         </div>
       )}
@@ -238,6 +268,7 @@ export default function ReportModal({ job, onClose }) {
         )}
       </div>
 
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -76,7 +76,8 @@ export default function Dashboard() {
     };
     const events = [
       "JOB_CREATED", "JOB_DISTRIBUTED", "TEST_SUBMITTED", "TEST_REVIEWED",
-      "JOB_UPDATED", "JOB_RETURNED", "JOB_HELD", "TRANSFER_INITIATED", "TRANSFER_RECEIVED"
+      "JOB_REVIEW", "JOB_FINALIZED", "JOB_UPDATED", "JOB_RETURNED",
+      "JOB_HELD", "TRANSFER_INITIATED", "TRANSFER_RECEIVED"
     ];
     events.forEach(e => socket.on(e, handleUpdate));
     return () => {

@@ -156,6 +156,7 @@ const jobSchema = new mongoose.Schema({
 
   // Admin Officer Review & Report Finalization Metadata (SP-3 P19)
   abbreviations: { type: String, default: '' },
+  notes: { type: String, default: '' },
   reviewer: {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     name: { type: String, default: '' }

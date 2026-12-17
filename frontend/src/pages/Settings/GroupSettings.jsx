@@ -410,15 +410,28 @@ export default function GroupSettings() {
         return;
       }
     }
+    const previousList = globalParameters;
+    setGlobalParameters((prev) =>
+      prev.map((item) =>
+        String(item._id) === String(paramId) ? { ...item, [field]: value } : item
+      )
+    );
     try {
-      await axios.put(
+      const res = await axios.put(
         `${API_URL}/api/parameters/${paramId}`,
         { [field]: value },
       );
+      if (res.data && res.data._id) {
+        setGlobalParameters((prev) =>
+          prev.map((item) =>
+            String(item._id) === String(paramId) ? res.data : item
+          )
+        );
+      }
       invalidateCache(CACHE_KEYS.GLOBAL_PARAMS);
-      fetchData();
       toast.success("Parameter updated successfully.");
     } catch (err) {
+      setGlobalParameters(previousList);
       toast.error(err.response?.data?.message || "Error updating parameter");
     }
   };
@@ -1265,36 +1278,22 @@ export default function GroupSettings() {
                         </button>
                       </td>
                       <td style={{ padding: "0.75rem 1rem", textAlign: "center" }}>
-                        <button
-                          type="button"
-                          onClick={() =>
+                        <select
+                          className={`review-scope-select ${(p.nablScope || "non_nabl") === "nabl" ? "is-nabl" : ""}`}
+                          aria-label={`NABL status for ${p.name}`}
+                          value={p.nablScope || "non_nabl"}
+                          onChange={(e) =>
                             handleUpdateGlobalParameter(
                               p._id,
                               "nablScope",
-                              p.nablScope === "nabl" ? "non_nabl" : "nabl",
+                              e.target.value,
                             )
                           }
-                          title="Toggle NABL / Non-NABL status globally"
-                          style={{
-                            padding: "0.28rem 0.65rem",
-                            borderRadius: "999px",
-                            fontSize: "0.75rem",
-                            fontWeight: 600,
-                            cursor: "pointer",
-                            border: p.nablScope === "nabl"
-                              ? "1px solid #93C5FD"
-                              : "1px solid var(--color-border)",
-                            backgroundColor: p.nablScope === "nabl"
-                              ? "#DBEAFE"
-                              : "var(--color-surface-hover)",
-                            color: p.nablScope === "nabl"
-                              ? "#1D4ED8"
-                              : "var(--color-text-muted)",
-                            whiteSpace: "nowrap",
-                          }}
+                          title="Change NABL / Non-NABL status globally"
                         >
-                          {p.nablScope === "nabl" ? "NABL" : "Non-NABL"}
-                        </button>
+                          <option value="non_nabl">Non-NABL</option>
+                          <option value="nabl">NABL</option>
+                        </select>
                       </td>
                       <td
                         style={{ padding: "0.75rem 1rem", textAlign: "center" }}

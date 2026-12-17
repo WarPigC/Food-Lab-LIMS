@@ -23,6 +23,8 @@ const ACTION_LABELS = {
   REPORT_REVERTED: 'Report Reverted',
   ULR_ASSIGNED: 'ULR Assigned',
   REASSIGNED_TO_ANALYST: 'Analyst Reassignment',
+  MOVED_TO_REVIEW: 'Moved to Review',
+  REVIEW_UPDATED: 'Review Draft Updated',
   COMPLETED: 'Job concluded',
 };
 
@@ -186,7 +188,7 @@ export function JobHistoryTimelineContent({ history, job }) {
     const activeInstances = (job.testInstances || []).filter(i => !['REOPENED', 'CANCELLED'].includes(i.status));
     const allInstancesCompleted = activeInstances.length > 0 && activeInstances.every(i => i.status === 'COMPLETED');
 
-    const isConcluded = job.status !== 'CANCELLED' && hasRequired && (
+    const isConcluded = job.status !== 'CANCELLED' && job.status !== 'REVIEW' && hasRequired && (
       (microDone && chemDone && noPendingAmendments) ||
       allInstancesCompleted
     );
@@ -252,6 +254,8 @@ export function JobHistoryTimelineContent({ history, job }) {
       case 'REPORT_REVERTED': return <RotateCcw size={16} />;
       case 'ULR_ASSIGNED': return <Award size={16} />;
       case 'REASSIGNED_TO_ANALYST': return <ArrowRightLeft size={16} />;
+      case 'MOVED_TO_REVIEW': return <ShieldCheck size={16} />;
+      case 'REVIEW_UPDATED': return <Edit size={16} />;
       case 'COMPLETED': return <CheckCircle size={16} />;
       default: return <Clock size={16} />;
     }
@@ -276,6 +280,8 @@ export function JobHistoryTimelineContent({ history, job }) {
       case 'REPORT_REVERTED': return '#F59E0B';
       case 'ULR_ASSIGNED': return '#10B981';
       case 'REASSIGNED_TO_ANALYST': return '#F59E0B';
+      case 'MOVED_TO_REVIEW': return '#2563EB';
+      case 'REVIEW_UPDATED': return '#2563EB';
       case 'COMPLETED': return '#10B981';
       default: return 'var(--color-text-muted)';
     }

@@ -23,33 +23,7 @@ import { handleApiError } from "../../utils/errorHandler";
 import Fuse from "fuse.js";
 import PageHeader from "../../components/PageHeader";
 import { useListControls } from "../../hooks/useListControls";
-
-function getJobStatus(job) {
-  if (job.status === "ON_HOLD") return "ON_HOLD";
-  if (job.status === "CANCELLED") return "CANCELLED";
-
-  let statuses = [];
-  if (job.distribution?.micro?.required)
-    statuses.push(job.distribution.micro.status);
-  if (job.distribution?.chemical?.required)
-    statuses.push(job.distribution.chemical.status);
-
-  if (statuses.length === 0) return "PENDING";
-  if (statuses.some((s) => s === "RETURNED")) return "RETURNED";
-  if (statuses.every((s) => s === "COMPLETED")) return "COMPLETED";
-  if (statuses.every((s) => s === "PENDING")) return "PENDING";
-  return "IN_PROGRESS";
-}
-
-function getJobNablMode(job) {
-  if (job.siblingJobId || (job.sample?.nabl_type || "").toLowerCase() === "hybrid") {
-    return "hybrid";
-  }
-  if ((job.sample?.nabl_type || "").toLowerCase() === "nabl") {
-    return "nabl";
-  }
-  return "non nabl";
-}
+import { getJobStatus, getJobNablMode } from "../../utils/jobStatusUtils";
 
 function buildJobCodePreview(serial, dateStr) {
   if (!serial) return "…";
@@ -451,6 +425,7 @@ export default function Jobs() {
         { value: "PENDING", label: "Pending" },
         { value: "IN_PROGRESS", label: "In Progress" },
         { value: "RETURNED", label: "Returned" },
+        { value: "REVIEW", label: "Review" },
         { value: "COMPLETED", label: "Completed" },
         { value: "ON_HOLD", label: "On Hold" },
         { value: "CANCELLED", label: "Cancelled" },
@@ -568,6 +543,8 @@ export default function Jobs() {
     socket.on("TRANSFER_RECEIVED", triggerUpdate);
     socket.on("TEST_SUBMITTED", triggerUpdate);
     socket.on("TEST_REVIEWED", triggerUpdate);
+    socket.on("JOB_REVIEW", triggerUpdate);
+    socket.on("JOB_FINALIZED", triggerUpdate);
     socket.on("JOB_UPDATED", triggerUpdate);
     socket.on("JOB_RETURNED", triggerUpdate);
     socket.on("JOB_DELETED", triggerUpdate);
@@ -580,6 +557,8 @@ export default function Jobs() {
       socket.off("TRANSFER_RECEIVED", triggerUpdate);
       socket.off("TEST_SUBMITTED", triggerUpdate);
       socket.off("TEST_REVIEWED", triggerUpdate);
+      socket.off("JOB_REVIEW", triggerUpdate);
+      socket.off("JOB_FINALIZED", triggerUpdate);
       socket.off("JOB_UPDATED", triggerUpdate);
       socket.off("JOB_RETURNED", triggerUpdate);
       socket.off("JOB_DELETED", triggerUpdate);
@@ -3327,6 +3306,7 @@ export default function Jobs() {
           onDeleteJob={handleDeleteJob}
           onEditJob={handleEditJob}
           onHoldJob={handleHoldJob}
+          onRefreshJobs={fetchJobs}
           editingJobId={editingJobId}
           onReopen={(job) =>
             navigate("/admin-officer/jobs", { state: { reopenJob: job } })

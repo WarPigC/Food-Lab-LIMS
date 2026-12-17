@@ -986,6 +986,10 @@ async function applyJobReviewMetadata(targetJob, payload = {}) {
     targetJob.abbreviations = String(payload.abbreviations);
   }
 
+  if (payload.notes !== undefined) {
+    targetJob.notes = String(payload.notes);
+  }
+
   if (payload.reviewer !== undefined) {
     const reviewerId = typeof payload.reviewer === 'object' ? payload.reviewer?.userId : payload.reviewer;
     targetJob.reviewer = await resolveReviewUserAccount(reviewerId, 'Reviewer');
@@ -1004,6 +1008,63 @@ async function applyJobReviewMetadata(targetJob, payload = {}) {
         ? payload.signatories.micro?.userId
         : payload.signatories.micro;
       targetJob.signatories.micro = await resolveReviewUserAccount(microId, 'Microbiology signatory');
+    }
+  }
+
+  // Update per-job parameter display names (e.g. adding * or tweaking label for the report)
+  // without altering global Parameter master records, and sync active TestInstance results
+  // so exportRoutes attaches results cleanly without duplicates.
+  if (Array.isArray(payload.paramNames) && payload.paramNames.length > 0) {
+    const renameByKey = new Map();
+    const renameByOldName = new Map();
+    for (const item of payload.paramNames) {
+      const nextName = typeof item?.name === 'string' ? item.name.trim() : '';
+      if (!nextName) continue;
+      const key = String(item?.parameterId || item?.key || '');
+      const oldName = typeof item?.oldName === 'string' ? item.oldName.trim() : '';
+      if (key) renameByKey.set(key, nextName);
+      if (oldName) renameByOldName.set(oldName.toLowerCase(), nextName);
+    }
+
+    const appliedRenames = [];
+    for (const param of targetJob.parameters || []) {
+      const pKey = String(param.parameterId?._id || param.parameterId || param._id || param.name || '');
+      const currentName = String(param.name || '').trim();
+      const matchedName =
+        (pKey && renameByKey.get(pKey)) ||
+        (currentName && renameByOldName.get(currentName.toLowerCase()));
+      if (matchedName && matchedName !== param.name) {
+        appliedRenames.push({
+          key: pKey,
+          prevName: param.name,
+          nextName: matchedName
+        });
+        param.name = matchedName;
+      }
+    }
+
+    if (appliedRenames.length > 0) {
+      const activeInstances = await TestInstance.find({
+        jobId: targetJob._id,
+        status: { $in: ['PENDING', 'PENDING_HEAD_REVIEW', 'COMPLETED'] }
+      });
+      for (const inst of activeInstances) {
+        let changed = false;
+        for (const r of inst.results || []) {
+          const rKey = String(r.parameterId?._id || r.parameterId || r._id || r.name || '');
+          const rNameLower = String(r.name || '').trim().toLowerCase();
+          const rename = appliedRenames.find(
+            (ar) => (rKey && ar.key === rKey) || (rNameLower && ar.prevName && ar.prevName.trim().toLowerCase() === rNameLower)
+          );
+          if (rename && r.name !== rename.nextName) {
+            r.name = rename.nextName;
+            changed = true;
+          }
+        }
+        if (changed) {
+          await inst.save();
+        }
+      }
     }
   }
 
