@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import axios from "axios";
 import Fuse from "fuse.js";
 import { ClipboardCheck, Users, FlaskConical, CheckCircle2 } from "lucide-react";
@@ -6,14 +6,17 @@ import API_URL from "../../utils/api";
 import { formatJobCode } from "../../utils/serialUtils";
 import { formatDate } from "../../utils/dateUtils";
 import { getJobNablMode } from "../../utils/jobStatusUtils";
-import { invalidateCache, CACHE_KEYS } from "../../utils/cache";
+import { fetchWithCache, invalidateCache, CACHE_KEYS } from "../../utils/cache";
 import { useSocket } from "../../context/SocketContext";
 import { useModal } from "../../hooks/useModal";
 import { useToast } from "../../hooks/useToast";
 import { useListControls } from "../../hooks/useListControls";
 import PageHeader from "../../components/PageHeader";
 import Spinner from "../../components/Spinner";
+import InfiniteScroll from "../../components/InfiniteScroll";
 import ReviewJobModalContent from "../../components/ReviewJobModalContent";
+
+const PAGE_LIMIT = 30;
 
 export default function ReviewPage() {
   const socket = useSocket();
@@ -21,56 +24,160 @@ export default function ReviewPage() {
   const toast = useToast();
 
   const [reviewJobs, setReviewJobs] = useState([]);
+  const [hasMoreJobs, setHasMoreJobs] = useState(false);
+  const [jobsCursor, setJobsCursor] = useState(null);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  const [allReviewJobs, setAllReviewJobs] = useState([]);
+  const [allJobsLoaded, setAllJobsLoaded] = useState(false);
+  const [isLoadingAllJobs, setIsLoadingAllJobs] = useState(false);
+
   const [signatoryUsers, setSignatoryUsers] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  const fetchedSiblingCodesRef = useRef(new Set());
+
+  const applyUsersData = useCallback((raw) => {
+    const usersList = Array.isArray(raw) ? raw : raw?.users || [];
+    setSignatoryUsers(usersList.filter((u) => ["HEAD", "ASSISTANT"].includes(u.role)));
+  }, []);
+
+  const mergeMissingHybridSiblings = useCallback((jobsList, setterFn) => {
+    if (!Array.isArray(jobsList) || jobsList.length === 0) return;
+    const loadedIds = new Set(jobsList.map((j) => String(j._id)));
+    const missingCodes = [];
+
+    for (const job of jobsList) {
+      const sib = job.siblingJobId;
+      if (
+        sib &&
+        typeof sib === "object" &&
+        sib._id &&
+        sib.status === "REVIEW" &&
+        !loadedIds.has(String(sib._id)) &&
+        sib.jobCode &&
+        !fetchedSiblingCodesRef.current.has(sib.jobCode)
+      ) {
+        fetchedSiblingCodesRef.current.add(sib.jobCode);
+        missingCodes.push(sib.jobCode);
+      }
+    }
+
+    if (missingCodes.length === 0) return;
+
+    axios
+      .get(`${API_URL}/api/jobs?status=REVIEW&jobCodes=${encodeURIComponent(missingCodes.join(","))}`)
+      .then((res) => {
+        const fetched = res.data?.jobs || [];
+        if (fetched.length === 0) return;
+        setterFn((prev) => {
+          const existing = new Set(prev.map((j) => String(j._id)));
+          const additions = fetched.filter((j) => !existing.has(String(j._id)));
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      })
+      .catch(() => { });
+  }, []);
+
+  const handleJobsData = useCallback(
+    (data) => {
+      const incoming = data?.jobs || (Array.isArray(data) ? data : []);
+      setReviewJobs(incoming);
+      setHasMoreJobs(Boolean(data?.hasMore));
+      setJobsCursor(data?.nextCursor || null);
+      setLoading(false);
+      mergeMissingHybridSiblings(incoming, setReviewJobs);
+    },
+    [mergeMissingHybridSiblings]
+  );
+
   const fetchReviewData = useCallback(async () => {
+    fetchedSiblingCodesRef.current.clear();
     try {
-      const [jobsRes, usersRes] = await Promise.all([
-        axios.get(`${API_URL}/api/jobs?status=REVIEW&limit=500`),
-        axios.get(`${API_URL}/api/users`),
+      setAllJobsLoaded(false);
+      await Promise.all([
+        fetchWithCache(
+          `${API_URL}/api/jobs?status=REVIEW&limit=${PAGE_LIMIT}`,
+          CACHE_KEYS.JOBS_REVIEW,
+          handleJobsData
+        ),
+        fetchWithCache(`${API_URL}/api/users`, CACHE_KEYS.USERS, applyUsersData),
       ]);
-      const jobsList = jobsRes.data?.jobs || (Array.isArray(jobsRes.data) ? jobsRes.data : []);
-      const usersList = Array.isArray(usersRes.data) ? usersRes.data : usersRes.data?.users || [];
-      setReviewJobs(jobsList);
-      setSignatoryUsers(usersList.filter((u) => ["HEAD", "ASSISTANT"].includes(u.role)));
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to load review queue.");
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [handleJobsData, applyUsersData, toast]);
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      axios.get(`${API_URL}/api/jobs?status=REVIEW&limit=500`),
-      axios.get(`${API_URL}/api/users`),
-    ])
-      .then(([jobsRes, usersRes]) => {
-        if (!active) return;
-        const jobsList = jobsRes.data?.jobs || (Array.isArray(jobsRes.data) ? jobsRes.data : []);
-        const usersList = Array.isArray(usersRes.data) ? usersRes.data : usersRes.data?.users || [];
-        setReviewJobs(jobsList);
-        setSignatoryUsers(usersList.filter((u) => ["HEAD", "ASSISTANT"].includes(u.role)));
-      })
-      .catch((err) => {
+    fetchedSiblingCodesRef.current.clear();
+
+    const loadInitial = async () => {
+      try {
+        await Promise.all([
+          fetchWithCache(
+            `${API_URL}/api/jobs?status=REVIEW&limit=${PAGE_LIMIT}`,
+            CACHE_KEYS.JOBS_REVIEW,
+            (data) => {
+              if (!active) return;
+              handleJobsData(data);
+            }
+          ),
+          fetchWithCache(`${API_URL}/api/users`, CACHE_KEYS.USERS, (data) => {
+            if (!active) return;
+            applyUsersData(data);
+          }),
+        ]);
+      } catch (err) {
         if (active) {
           toast.error(err.response?.data?.message || "Failed to load review queue.");
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    };
+
+    loadInitial();
     return () => {
       active = false;
     };
-  }, [toast]);
+  }, [handleJobsData, applyUsersData, toast]);
+
+  const loadMoreJobs = useCallback(async () => {
+    if (!jobsCursor || isLoadingMore) return;
+    setIsLoadingMore(true);
+    try {
+      const res = await axios.get(
+        `${API_URL}/api/jobs?status=REVIEW&limit=${PAGE_LIMIT}&cursor=${jobsCursor}`
+      );
+      const nextJobs = res.data?.jobs || [];
+      setReviewJobs((prev) => {
+        const existingIds = new Set(prev.map((j) => String(j._id)));
+        const filtered = nextJobs.filter((j) => !existingIds.has(String(j._id)));
+        const merged = [...prev, ...filtered];
+        mergeMissingHybridSiblings(merged, setReviewJobs);
+        return merged;
+      });
+      setHasMoreJobs(Boolean(res.data?.hasMore));
+      setJobsCursor(res.data?.nextCursor || null);
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to load more review jobs.");
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }, [jobsCursor, isLoadingMore, mergeMissingHybridSiblings, toast]);
 
   useEffect(() => {
     if (!socket) return;
     const handleRefresh = () => {
-      invalidateCache(CACHE_KEYS.JOBS, CACHE_KEYS.STATS);
+      invalidateCache(
+        CACHE_KEYS.JOBS_REVIEW,
+        CACHE_KEYS.JOBS_REVIEW_ALL,
+        CACHE_KEYS.JOBS,
+        CACHE_KEYS.STATS
+      );
       fetchReviewData();
     };
     const events = ["JOB_REVIEW", "JOB_FINALIZED", "JOB_UPDATED", "JOB_MOVED_TO_REVIEW"];
@@ -80,13 +187,15 @@ export default function ReviewPage() {
     };
   }, [socket, fetchReviewData]);
 
+  const displayedSourceJobs = allJobsLoaded ? allReviewJobs : reviewJobs;
+
   // Pair Hybrid sibling jobs together so the officer reviews both side-by-side in one entry
   const reviewEntries = useMemo(() => {
-    const byId = new Map(reviewJobs.map((j) => [String(j._id), j]));
+    const byId = new Map(displayedSourceJobs.map((j) => [String(j._id), j]));
     const consumedIds = new Set();
     const entries = [];
 
-    for (const job of reviewJobs) {
+    for (const job of displayedSourceJobs) {
       const jobId = String(job._id);
       if (consumedIds.has(jobId)) continue;
 
@@ -119,7 +228,7 @@ export default function ReviewPage() {
     }
 
     return entries;
-  }, [reviewJobs]);
+  }, [displayedSourceJobs]);
 
   const listConfig = useMemo(
     () => ({
@@ -167,6 +276,41 @@ export default function ReviewPage() {
 
   const controls = useListControls(reviewEntries, listConfig, { fuse });
 
+  // Hydrate full list when user searches or filters while paginated
+  useEffect(() => {
+    const hasSearch = Boolean(controls.searchQuery?.trim());
+    const hasFilter = Object.keys(controls.activeFilters || {}).length > 0;
+    if ((!hasSearch && !hasFilter) || allJobsLoaded || isLoadingAllJobs || !hasMoreJobs) {
+      return;
+    }
+
+    let active = true;
+    const hydrateAll = async () => {
+      setIsLoadingAllJobs(true);
+      try {
+        await fetchWithCache(
+          `${API_URL}/api/jobs?status=REVIEW&limit=500`,
+          CACHE_KEYS.JOBS_REVIEW_ALL,
+          (data) => {
+            if (!active) return;
+            const list = data?.jobs || (Array.isArray(data) ? data : []);
+            setAllReviewJobs(list);
+            setAllJobsLoaded(true);
+          }
+        );
+      } catch (err) {
+        console.error("Failed to fetch full review queue for search:", err);
+      } finally {
+        if (active) setIsLoadingAllJobs(false);
+      }
+    };
+
+    hydrateAll();
+    return () => {
+      active = false;
+    };
+  }, [controls.searchQuery, controls.activeFilters, allJobsLoaded, isLoadingAllJobs, hasMoreJobs]);
+
   const handleOpenReviewModal = async (entry) => {
     const primary = entry._primaryJob;
     const sibling = entry._siblingJob;
@@ -210,10 +354,6 @@ export default function ReviewPage() {
             <ClipboardCheck size={28} style={{ color: "#2563EB" }} />
             Final Review Queue
           </h1>
-          <p style={{ margin: "0.35rem 0 0 0", color: "var(--color-text-muted)", fontSize: "0.92rem" }}>
-            Inspect completed test reports, set signatories &amp; abbreviations, swap Hybrid
-            parameters, and finalize jobs to lock them.
-          </p>
         </div>
       </div>
 
@@ -336,6 +476,12 @@ export default function ReviewPage() {
               </div>
             );
           })}
+
+          <InfiniteScroll
+            hasMore={!allJobsLoaded && hasMoreJobs}
+            isLoading={isLoadingMore || isLoadingAllJobs}
+            onLoadMore={loadMoreJobs}
+          />
         </div>
       )}
     </div>

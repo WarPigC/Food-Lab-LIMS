@@ -27,18 +27,20 @@ export default function InfiniteScroll({ hasMore, isLoading, onLoadMore }) {
   }, [onLoadMore]);
 
   useEffect(() => {
+    const target = observerTarget.current;
+    if (!target) return;
+
+    const scrollRoot = target.closest('.layout-content') || null;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting && hasMore && !isLoading) {
           loadMoreRef.current();
         }
       },
-      { rootMargin: '2000px' }
+      { root: scrollRoot, rootMargin: '2000px' }
     );
 
-    if (observerTarget.current) {
-      observer.observe(observerTarget.current);
-    }
+    observer.observe(target);
 
     return () => observer.disconnect();
   }, [hasMore, isLoading]);

@@ -754,7 +754,13 @@ export default function JobLogTable({
     setMovingReviewId(job._id);
     try {
       await axios.put(`${API_URL}/api/jobs/${job._id}/move-to-review`, {});
-      invalidateCache(CACHE_KEYS.JOBS, CACHE_KEYS.STATS, CACHE_KEYS.RECENT_ACTIVITY);
+      invalidateCache(
+        CACHE_KEYS.JOBS,
+        CACHE_KEYS.JOBS_REVIEW,
+        CACHE_KEYS.JOBS_REVIEW_ALL,
+        CACHE_KEYS.STATS,
+        CACHE_KEYS.RECENT_ACTIVITY
+      );
       toast?.success?.(`Job ${job.jobCode} moved to Review`);
       if (onRefreshJobs) onRefreshJobs();
     } catch (err) {

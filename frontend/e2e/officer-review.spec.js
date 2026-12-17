@@ -366,4 +366,63 @@ test.describe('Admin Officer Review Queue & Lifecycle', () => {
     await page.getByRole('dialog').getByRole('button', { name: 'Move to Review' }).click();
     expect(movedJobId).toBe('job-legacy-pre');
   });
+
+  test('supports cursor-based InfiniteScroll pagination on Final Review Queue', async ({ page }) => {
+    const page1Jobs = [
+      ...buildReviewTestJobs().slice(0, 2),
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        _id: `job-rev-p1-${idx}`,
+        jobCode: `2612170${String(idx + 10).padStart(3, '0')}`,
+        clientName: `Page One Client ${idx + 1}`,
+        sampleName: 'Water',
+        status: 'REVIEW',
+        isRetest: false,
+        sample: { sample_name: 'Water', nabl_type: 'Non Nabl' },
+        customer: { customer_name: `Page One Client ${idx + 1}` },
+        parameters: [],
+        createdAt: '2026-12-17T08:00:00.000Z',
+        updatedAt: '2026-12-17T09:00:00.000Z',
+      })),
+    ];
+    const page2Job = {
+      _id: 'job-rev-p2-1',
+      jobCode: '2612170999',
+      clientName: 'Infinite Scroll Second Page Client',
+      sampleName: 'Milk',
+      status: 'REVIEW',
+      isRetest: false,
+      sample: { sample_name: 'Milk', nabl_type: 'Nabl', ulr_no: 'TC-124342600000999' },
+      customer: { customer_name: 'Infinite Scroll Second Page Client' },
+      parameters: [],
+      createdAt: '2026-12-16T07:00:00.000Z',
+      updatedAt: '2026-12-16T08:00:00.000Z',
+    };
+
+    await setupApiMocks(page, {
+      '/api/jobs': async (route) => {
+        const url = route.request().url();
+        if (url.includes('cursor=rev-cursor-1')) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ jobs: [page2Job], hasMore: false, nextCursor: null }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ jobs: page1Jobs, hasMore: true, nextCursor: 'rev-cursor-1' }),
+        });
+      },
+    });
+
+    await loginAs(page, 'ADMIN_OFFICER');
+    await page.goto('/admin-officer/review');
+
+    await expect(page.getByText(/Page One Client 1\s*\|/).first()).toBeVisible();
+    await page.locator('.layout-content').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(page.getByText(/Infinite Scroll Second Page Client/)).toBeVisible();
+  });
 });

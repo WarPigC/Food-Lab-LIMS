@@ -501,7 +501,12 @@ export default function ReviewJobModalContent({
       setSiblingState(null);
     }
     setIsDirty(false);
-    invalidateCache(CACHE_KEYS.JOBS, CACHE_KEYS.PARAMETERS);
+    invalidateCache(
+      CACHE_KEYS.JOBS,
+      CACHE_KEYS.JOBS_REVIEW,
+      CACHE_KEYS.JOBS_REVIEW_ALL,
+      CACHE_KEYS.PARAMETERS
+    );
     if (onSaved) onSaved(data);
   };
 
@@ -566,6 +571,8 @@ export default function ReviewJobModalContent({
       setConfirmingFinalize(false);
       invalidateCache(
         CACHE_KEYS.JOBS,
+        CACHE_KEYS.JOBS_REVIEW,
+        CACHE_KEYS.JOBS_REVIEW_ALL,
         CACHE_KEYS.STATS,
         CACHE_KEYS.RECENT_ACTIVITY,
         CACHE_KEYS.PARAMETERS
