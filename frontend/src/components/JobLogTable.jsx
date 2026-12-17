@@ -22,10 +22,14 @@ import {
   Square,
   Check,
   X,
+  ClipboardCheck,
 } from "lucide-react";
 import axios from "axios";
 import API_URL from "../utils/api";
 import { AuthContext } from "../context/AuthContext";
+import { useToast } from "../hooks/useToast";
+import { invalidateCache, CACHE_KEYS } from "../utils/cache";
+import { getJobStatus, isLegacyReviewEligible } from "../utils/jobStatusUtils";
 import JobTimeline from "./JobTimeline";
 import { openJobHistoryModal } from "./GlobalJobHistory";
 import AssignmentHistory from "./AssignmentHistory";
@@ -93,6 +97,7 @@ export default function JobLogTable({
   onDeleteJob,
   onEditJob,
   onHoldJob,
+  onRefreshJobs,
   editingJobId,
   loadingJobId,
   defaultExpandedId,
@@ -189,6 +194,25 @@ export default function JobLogTable({
   }, []);
 
   const { user, updateJobGroups } = useContext(AuthContext) || {};
+  const toast = useToast();
+  const [legacyCutoffDate, setLegacyCutoffDate] = useState(null);
+  const [movingReviewId, setMovingReviewId] = useState(null);
+
+  React.useEffect(() => {
+    if (user?.role !== "ADMIN_OFFICER") return;
+    let active = true;
+    axios
+      .get(`${API_URL}/api/jobs/review-config`)
+      .then((res) => {
+        if (active && res.data?.legacyCutoffDate) {
+          setLegacyCutoffDate(res.data.legacyCutoffDate);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
   const [isSelectingRange, setIsSelectingRange] = useState(false);
   const [selectionAnchorId, setSelectionAnchorId] = useState(null);
   const [selectedJobIds, setSelectedJobIds] = useState(new Set());
@@ -614,25 +638,6 @@ export default function JobLogTable({
     }
   }, [defaultExpandedId]);
 
-  // Helper to determine a simple global status for a job
-  const getJobStatus = (job) => {
-    if (job.status === "ON_HOLD") return "ON_HOLD";
-    if (job.status === "CANCELLED") return "CANCELLED";
-    
-    let statuses = [];
-    if (job.distribution?.micro?.required)
-      statuses.push(job.distribution.micro.status);
-    if (job.distribution?.chemical?.required)
-      statuses.push(job.distribution.chemical.status);
-
-    if (statuses.length === 0) return "PENDING";
-    if (statuses.some((s) => s === "RETURNED")) return "RETURNED";
-    if (statuses.every((s) => s === "COMPLETED")) return "COMPLETED";
-    if (statuses.every((s) => s === "PENDING")) return "PENDING";
-    // Any mix (e.g. one COMPLETED + one PENDING, or any ASSIGNED_TO_ASSISTANT) = in progress
-    return "IN_PROGRESS";
-  };
-
   // Group jobs: only show ROOT jobs in the main table. Child jobs will be fetched/passed inside JobTimeline.
   const rootJobs = jobs.filter((j) => !j.isRetest);
 
@@ -732,6 +737,39 @@ export default function JobLogTable({
   const modal = useModal();
   const [selectedReportJob, setSelectedReportJob] = useState(null);
 
+  const canJobMoveToReview = React.useCallback(
+    (job) => user?.role === "ADMIN_OFFICER" && isLegacyReviewEligible(job, legacyCutoffDate),
+    [user?.role, legacyCutoffDate]
+  );
+
+  const handleMoveToReview = async (job) => {
+    if (!job || movingReviewId) return;
+    const confirmed = await modal.confirm({
+      title: "Move Job to Review",
+      body: `Move legacy completed job ${job.jobCode}${job.siblingJobId ? " and its Hybrid sibling" : ""} back into Review mode?`,
+      confirmLabel: "Move to Review",
+    });
+    if (!confirmed) return;
+
+    setMovingReviewId(job._id);
+    try {
+      await axios.put(`${API_URL}/api/jobs/${job._id}/move-to-review`, {});
+      invalidateCache(
+        CACHE_KEYS.JOBS,
+        CACHE_KEYS.JOBS_REVIEW,
+        CACHE_KEYS.JOBS_REVIEW_ALL,
+        CACHE_KEYS.STATS,
+        CACHE_KEYS.RECENT_ACTIVITY
+      );
+      toast?.success?.(`Job ${job.jobCode} moved to Review`);
+      if (onRefreshJobs) onRefreshJobs();
+    } catch (err) {
+      toast?.error?.(err.response?.data?.message || "Failed to move job to Review");
+    } finally {
+      setMovingReviewId(null);
+    }
+  };
+
   const StatusBadge = ({ status, isLoading }) => {
     if (isLoading) {
       return (
@@ -753,6 +791,15 @@ export default function JobLogTable({
             style={{ backgroundColor: "#F59E0B", color: "white" }}
           >
             Held
+          </span>
+        );
+      case "REVIEW":
+        return (
+          <span
+            className="badge"
+            style={{ backgroundColor: "#DBEAFE", color: "#1D4ED8", border: "1px solid #BFDBFE" }}
+          >
+            Review
           </span>
         );
       case "COMPLETED":
@@ -808,7 +855,8 @@ export default function JobLogTable({
     !!onEditJob ||
     enableGrouping ||
     jobs.some((j) => j.history && j.history.length > 0) ||
-    jobs.some((j) => getJobStatus(j) === "COMPLETED");
+    jobs.some((j) => ["REVIEW", "COMPLETED"].includes(getJobStatus(j))) ||
+    jobs.some((j) => canJobMoveToReview(j));
 
   // Prepare display items for grouping partition
   const displayItems = [];
@@ -1276,14 +1324,8 @@ export default function JobLogTable({
                     </td>
                     <td style={{ textAlign: "center", whiteSpace: "nowrap" }}>
                       <StatusBadge
-                        status={
-                          job.status === "ON_HOLD"
-                            ? "ON_HOLD"
-                            : job.status === "CANCELLED"
-                            ? "CANCELLED"
-                            : getJobStatus(job)
-                        }
-                        isLoading={loadingJobId === job._id}
+                        status={getJobStatus(job)}
+                        isLoading={loadingJobId === job._id || movingReviewId === job._id}
                       />
                     </td>
                     {showActions && (
@@ -1305,7 +1347,7 @@ export default function JobLogTable({
                             position: "relative",
                           }}
                         >
-                          {getJobStatus(job) === "COMPLETED" && (
+                          {["REVIEW", "COMPLETED"].includes(getJobStatus(job)) && (
                             <div
                               style={{
                                 display: "inline-flex",
@@ -1349,11 +1391,13 @@ export default function JobLogTable({
                           )}
 
                           {(() => {
+                            const jobUiStatus = getJobStatus(job);
                             const hasHistory = job.history?.length > 0;
-                            const canEdit = onEditJob && !["COMPLETED", "CANCELLED"].includes(getJobStatus(job));
-                            const canHold = onHoldJob && !["ON_HOLD", "COMPLETED", "CANCELLED"].includes(getJobStatus(job));
-                            const canCancel = onDeleteJob && !["COMPLETED", "CANCELLED"].includes(job.status);
-                            const hasAnyAction = hasHistory || canEdit || canHold || canCancel || enableGrouping;
+                            const canEdit = onEditJob && !["REVIEW", "COMPLETED", "CANCELLED"].includes(jobUiStatus);
+                            const canHold = onHoldJob && !["ON_HOLD", "REVIEW", "COMPLETED", "CANCELLED"].includes(jobUiStatus);
+                            const canCancel = onDeleteJob && !["REVIEW", "COMPLETED", "CANCELLED"].includes(job.status);
+                            const canMoveReview = canJobMoveToReview(job);
+                            const hasAnyAction = hasHistory || canEdit || canHold || canCancel || canMoveReview || enableGrouping;
 
                             if (!hasAnyAction) return null;
 
@@ -1665,15 +1709,7 @@ export default function JobLogTable({
                     {formatDate(job.createdAt)}
                   </div>
                 </div>
-                <StatusBadge 
-                  status={
-                    job.status === "ON_HOLD" 
-                      ? "ON_HOLD" 
-                      : job.status === "CANCELLED" 
-                        ? "CANCELLED" 
-                        : getJobStatus(job)
-                  } 
-                />
+                <StatusBadge status={getJobStatus(job)} isLoading={movingReviewId === job._id} />
               </div>
 
               <div style={{ marginBottom: "1rem" }}>
@@ -1704,7 +1740,7 @@ export default function JobLogTable({
                     borderTop: "1px solid var(--color-border)",
                   }}
                 >
-                  {getJobStatus(job) === "COMPLETED" && (
+                  {["REVIEW", "COMPLETED"].includes(getJobStatus(job)) && (
                     <button
                       onClick={() => setSelectedReportJob(job)}
                       style={{
@@ -1751,7 +1787,7 @@ export default function JobLogTable({
                       <Clock size={16} />
                     </button>
                   )}
-                  {onEditJob && !["COMPLETED", "CANCELLED"].includes(getJobStatus(job)) && (
+                  {onEditJob && !["REVIEW", "COMPLETED", "CANCELLED"].includes(getJobStatus(job)) && (
                     <button
                       onClick={() => onEditJob(job)}
                       style={{
@@ -1790,7 +1826,7 @@ export default function JobLogTable({
                       <Edit size={16} />
                     </button>
                   )}
-                  {onHoldJob && !["ON_HOLD", "COMPLETED", "CANCELLED"].includes(getJobStatus(job)) && (
+                  {onHoldJob && !["ON_HOLD", "REVIEW", "COMPLETED", "CANCELLED"].includes(getJobStatus(job)) && (
                     <button
                       onClick={() => onHoldJob(job._id)}
                       style={{
@@ -1808,7 +1844,7 @@ export default function JobLogTable({
                       <PauseCircle size={16} />
                     </button>
                   )}
-                  {onDeleteJob && !["COMPLETED", "CANCELLED"].includes(getJobStatus(job)) && (
+                  {onDeleteJob && !["REVIEW", "COMPLETED", "CANCELLED"].includes(getJobStatus(job)) && (
                     <button
                       onClick={() => onDeleteJob(job._id)}
                       style={{
@@ -1824,6 +1860,29 @@ export default function JobLogTable({
                       title="Cancel Job"
                     >
                       <XCircle size={16} />
+                    </button>
+                  )}
+                  {canJobMoveToReview(job) && (
+                    <button
+                      onClick={() => handleMoveToReview(job)}
+                      disabled={movingReviewId === job._id}
+                      style={{
+                        padding: "0.5rem 0.75rem",
+                        background: "#EFF6FF",
+                        border: "1px solid #BFDBFE",
+                        borderRadius: "6px",
+                        color: "#1D4ED8",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: "0.35rem",
+                        fontSize: "0.82rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                      title="Move legacy job back to Review"
+                    >
+                      <ClipboardCheck size={15} /> Move to Review
                     </button>
                   )}
                 </div>
@@ -2022,7 +2081,7 @@ export default function JobLogTable({
             </button>
           )}
 
-          {onEditJob && !["COMPLETED", "CANCELLED"].includes(getJobStatus(actionMenuJob)) && (
+          {onEditJob && !["REVIEW", "COMPLETED", "CANCELLED"].includes(getJobStatus(actionMenuJob)) && (
             <button
               className="action-dropdown-item"
               onClick={(e) => {
@@ -2043,7 +2102,7 @@ export default function JobLogTable({
             </button>
           )}
 
-          {onHoldJob && !["ON_HOLD", "COMPLETED", "CANCELLED"].includes(getJobStatus(actionMenuJob)) && (
+          {onHoldJob && !["ON_HOLD", "REVIEW", "COMPLETED", "CANCELLED"].includes(getJobStatus(actionMenuJob)) && (
             <button
               className="action-dropdown-item"
               onClick={(e) => {
@@ -2057,7 +2116,7 @@ export default function JobLogTable({
             </button>
           )}
 
-          {onDeleteJob && !["COMPLETED", "CANCELLED"].includes(actionMenuJob.status) && (
+          {onDeleteJob && !["REVIEW", "COMPLETED", "CANCELLED"].includes(actionMenuJob.status) && (
             <button
               className="action-dropdown-item action-dropdown-item--danger"
               onClick={(e) => {
@@ -2068,6 +2127,20 @@ export default function JobLogTable({
             >
               <XCircle size={15} style={{ color: "var(--color-danger)" }} />
               <span>Cancel Job</span>
+            </button>
+          )}
+
+          {canJobMoveToReview(actionMenuJob) && (
+            <button
+              className="action-dropdown-item"
+              onClick={(e) => {
+                e.stopPropagation();
+                closeActionDropdown();
+                handleMoveToReview(actionMenuJob);
+              }}
+            >
+              <ClipboardCheck size={15} style={{ color: "#2563EB" }} />
+              <span>Move to Review</span>
             </button>
           )}
 

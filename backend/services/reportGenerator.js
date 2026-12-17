@@ -27,6 +27,45 @@ const pestConstant = SPECIAL_PROFILE_CONSTANTS.find(p => p.key === 'pesticides')
 const gcPestNames = new Set((pestConstant?.variants?.find(v => v.key === 'GCMSMS')?.parameters || []).map(p => p.name.trim().toLowerCase()));
 const lcPestNames = new Set((pestConstant?.variants?.find(v => v.key === 'LCMSMS')?.parameters || []).map(p => p.name.trim().toLowerCase()));
 
+const DEFAULT_ABBREVIATIONS_LINES = [
+  'UOM: Unit of Measurement; BLQ-Below limit of Quantification, LOQ:-Limit of Quantification',
+  'DOE: Date of Expiry; DOM: Date of Manufacturing; NA: Not Applicable.NMT: Not More Than , NLT: Not Less Than',
+];
+const DEFAULT_ABBREVIATIONS_TEXT = DEFAULT_ABBREVIATIONS_LINES.join('\n');
+
+const DEFAULT_NOTES_LINES = [
+  '1) Report shall not be reproduced except in full without approval of the laboratory.',
+  '2) The results relate only to the items as received.',
+  '3) Duplicate report will be issued on chargeable basis.',
+];
+const DEFAULT_NOTES_TEXT = DEFAULT_NOTES_LINES.join('\n');
+
+const resolveReportAbbreviations = (job) => {
+  const customAbbr = typeof job?.abbreviations === 'string' ? job.abbreviations.trim() : '';
+  if (!customAbbr) return DEFAULT_ABBREVIATIONS_LINES;
+  const lines = customAbbr.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim() !== '');
+  return lines.length > 0 ? lines : DEFAULT_ABBREVIATIONS_LINES;
+};
+
+const resolveReportNotes = (job) => {
+  const customNotes = typeof job?.notes === 'string' ? job.notes.trim() : '';
+  if (!customNotes) return DEFAULT_NOTES_LINES;
+  const lines = customNotes.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim() !== '');
+  return lines.length > 0 ? lines : DEFAULT_NOTES_LINES;
+};
+
+const resolveReportSignatories = (job) => {
+  const reviewerCandidate = job?.reviewer?.name || job?.reviewer?.userId?.name || job?.assignedAnalyst?.name || job?.assignedAnalyst;
+  const chemCandidate = job?.signatories?.chemical?.name || job?.signatories?.chemical?.userId?.name || job?.distribution?.chemical?.assignedHead?.name || job?.distribution?.chemical?.assignedHead;
+  const microCandidate = job?.signatories?.micro?.name || job?.signatories?.micro?.userId?.name || job?.distribution?.micro?.assignedHead?.name || job?.distribution?.micro?.assignedHead;
+
+  return {
+    reviewerName: formatSignatoryName(reviewerCandidate, 'Ms. Diksha Dwivedi'),
+    chemSignatoryName: formatSignatoryName(chemCandidate, 'Ms. Monika Pali'),
+    microSignatoryName: formatSignatoryName(microCandidate, 'Ms. Jyoti Pathak'),
+  };
+};
+
 // Estimate how many lines a text will need in a column of given width
 const formatSignatoryName = (name, fallback) => {
   if (!name) return fallback;
@@ -466,7 +505,7 @@ const generateReport = async (job, reportType) => {
     return await generateWaterIso10500Report(job, reportType);
   }
 
-  const isNabl = reportType === 'nabl';
+  const isNabl = reportType === 'nabl' || (job.sample?.nabl_type !== 'Hybrid' && Boolean(job.sample?.ulr_no));
   const { testReportNo, registrationNo, isAmended, baseReportNo } = deriveReportFields(job.jobCode);
 
   const allRows = [];
@@ -686,40 +725,52 @@ const generateReport = async (job, reportType) => {
     children.push(buildResultsTable(pageObj.rows, hasSpec, pageObj.startIdx, pageObj.repeatHeader));
 
     if (isLast) {
-      // Abbreviations - updated to match final format
+      // Abbreviations - resolved dynamically from job.abbreviations or default lines
+      const abbrLines = resolveReportAbbreviations(job);
       children.push(new Paragraph({
         children: [
           new TextRun({ text: "Abbreviations used: ", bold: true, font: "Times New Roman", size: 18 }),
-          new TextRun({ text: "UOM: Unit of Measurement; BLQ-Below limit of Quantification, LOQ:-Limit of Quantification", font: "Times New Roman", size: 18 })
+          new TextRun({ text: abbrLines[0], font: "Times New Roman", size: 18 })
         ],
         spacing: { before: 60 }, alignment: AlignmentType.LEFT
       }));
-      children.push(new Paragraph({
-        children: [new TextRun({ text: "DOE: Date of Expiry; DOM: Date of Manufacturing; NA: Not Applicable.NMT: Not More Than , NLT: Not Less Than", font: "Times New Roman", size: 18 })],
-        alignment: AlignmentType.LEFT
-      }));
+      for (const extraLine of abbrLines.slice(1)) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: extraLine, font: "Times New Roman", size: 18 })],
+          alignment: AlignmentType.LEFT
+        }));
+      }
 
+      const resolvedNoteLines = resolveReportNotes(job);
       const noteRuns = [
         new TextRun({ text: "NOTE: ", bold: true, font: "Times New Roman", size: 18 }),
-        new TextRun({ text: "1) Report shall not be reproduced except in full without approval of the laboratory.", font: "Times New Roman", size: 18 }),
-        new TextRun({ text: "\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A02) The results relate only to the items as received.", break: 1, font: "Times New Roman", size: 18 }),
-        new TextRun({ text: "\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A03) Duplicate report will be issued on chargeable basis.", break: 1, font: "Times New Roman", size: 18 })
+        new TextRun({ text: resolvedNoteLines[0], font: "Times New Roman", size: 18 }),
       ];
-      if (isAmended) {
-        noteRuns.push(new TextRun({ text: `\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A04) This test report is the replacement to earlier test report no. (${baseReportNo}). Earlier test report stands obsolete.`, break: 1, font: "Times New Roman", size: 18 }));
+      for (const extraNoteLine of resolvedNoteLines.slice(1)) {
+        noteRuns.push(
+          new TextRun({
+            text: `\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0${extraNoteLine}`,
+            break: 1,
+            font: "Times New Roman",
+            size: 18,
+          })
+        );
+      }
+      if (isAmended && !resolvedNoteLines.some((line) => line.includes('replacement to earlier test report'))) {
+        noteRuns.push(new TextRun({ text: `\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0${resolvedNoteLines.length + 1}) This test report is the replacement to earlier test report no. (${baseReportNo}). Earlier test report stands obsolete.`, break: 1, font: "Times New Roman", size: 18 }));
       }
       children.push(new Paragraph({ children: noteRuns, alignment: AlignmentType.LEFT }));
 
-      // Dynamic signatures based on involved departments
+      // Dynamic signatures based on involved departments (designations remain fixed)
       const hasChem = chemicalResults.length > 0;
       const hasMicro = microResults.length > 0;
       const sigCells = [];
 
-      const analystName = formatSignatoryName(job.assignedAnalyst, 'Ms. Diksha Dwivedi');
+      const { reviewerName, chemSignatoryName, microSignatoryName } = resolveReportSignatories(job);
       sigCells.push(new TableCell({
         children: [
           new Paragraph({ children: [new TextRun({ text: "Reviewed By", bold: true, font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
-          new Paragraph({ children: [new TextRun({ text: analystName, font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
+          new Paragraph({ children: [new TextRun({ text: reviewerName, font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
           new Paragraph({ children: [new TextRun({ text: "Analyst", font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER })
         ], borders: BORDERS_NONE, width: { size: Math.round(PAGE_WIDTH_DXA / (hasChem && hasMicro ? 3 : 2)), type: WidthType.DXA }
       }));
@@ -728,7 +779,7 @@ const generateReport = async (job, reportType) => {
         sigCells.push(new TableCell({
           children: [
             new Paragraph({ children: [new TextRun({ text: "Authorized Signatory", bold: true, font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
-            new Paragraph({ children: [new TextRun({ text: formatSignatoryName(job.distribution?.chemical?.assignedHead?.name, 'Ms. Monika Pali'), font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
+            new Paragraph({ children: [new TextRun({ text: chemSignatoryName, font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
             new Paragraph({ children: [new TextRun({ text: "Technical Manager", font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER })
           ], borders: BORDERS_NONE, width: { size: Math.round(PAGE_WIDTH_DXA / (hasChem && hasMicro ? 3 : 2)), type: WidthType.DXA }
         }));
@@ -738,7 +789,7 @@ const generateReport = async (job, reportType) => {
         sigCells.push(new TableCell({
           children: [
             new Paragraph({ children: [new TextRun({ text: "Authorized Signatory", bold: true, font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
-            new Paragraph({ children: [new TextRun({ text: formatSignatoryName(job.distribution?.micro?.assignedHead?.name, 'Ms. Jyoti Pathak'), font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
+            new Paragraph({ children: [new TextRun({ text: microSignatoryName, font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER }),
             new Paragraph({ children: [new TextRun({ text: "Microbiology Head", font: "Times New Roman", size: 20 })], alignment: AlignmentType.CENTER })
           ], borders: BORDERS_NONE, width: { size: Math.round(PAGE_WIDTH_DXA / (hasChem && hasMicro ? 3 : 2)), type: WidthType.DXA }
         }));
@@ -793,6 +844,13 @@ module.exports = {
   buildSampleInfoTable,
   formatDate,
   formatSignatoryName,
+  DEFAULT_ABBREVIATIONS_TEXT,
+  DEFAULT_ABBREVIATIONS_LINES,
+  DEFAULT_NOTES_TEXT,
+  DEFAULT_NOTES_LINES,
+  resolveReportSignatories,
+  resolveReportAbbreviations,
+  resolveReportNotes,
   PAGE_WIDTH_DXA,
   BORDERS_ALL,
   BORDERS_NONE,

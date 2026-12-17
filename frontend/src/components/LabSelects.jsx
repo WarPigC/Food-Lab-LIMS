@@ -16,8 +16,7 @@ export function MethodSelect({ value, onChange, onManualAdd }) {
   useEffect(() => {
     const fetchMethods = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const res = await axios.get(`${API_URL}/api/parameters/methods`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await axios.get(`${API_URL}/api/parameters/methods`);
         setMethods(res.data);
       } catch (err) {
         console.error(err);
@@ -105,8 +104,7 @@ export function EquipmentSelect({ value, onChange }) {
   useEffect(() => {
     const fetchEq = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const res = await axios.get(`${API_URL}/api/parameters/equipment`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await axios.get(`${API_URL}/api/parameters/equipment`);
         setEquipment(res.data);
       } catch (err) {
         console.error(err);

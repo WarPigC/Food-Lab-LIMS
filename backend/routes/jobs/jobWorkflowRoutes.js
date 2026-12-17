@@ -9,6 +9,14 @@ const { authorize } = require('../../middlewares/roleMiddleware');
 const { createNotification, notifyAdminOfficers, notifyAdmins } = require('../../utils/notifier');
 const { audit } = require('../../utils/auditLogger');
 const { isSampleHandoverRequired } = require('../../utils/sampleUtils');
+const { isJobFullyTested, normalizeLegacySpecialProfiles } = require('../../utils/ulrService');
+const { parseNablScope } = require('../../utils/parameterUtils');
+const { isLegacyReviewEligible, isJobCompletedState } = require('../../config/reviewConfig');
+const {
+  syncGlobalParameterScopes,
+  migrateSwappedParametersAndResults,
+  convertEmptyHybridSibling
+} = require('../../utils/hybridReviewHelper');
 
 // Return Job to Officer (HEAD only)
 // PUT — Head approves the job during joint review
@@ -260,6 +268,9 @@ router.put('/:id/hold', protect, authorize('ADMIN_OFFICER', 'ADMIN'), async (req
     if (job.status === 'CANCELLED') {
       return res.status(400).json({ message: 'Cannot hold a cancelled job.' });
     }
+    if (['REVIEW', 'COMPLETED'].includes(job.status) || isJobCompletedState(job)) {
+      return res.status(400).json({ message: 'Cannot hold a job that is in review or completed.' });
+    }
     if (job.status === 'ON_HOLD') {
       return res.status(400).json({ message: 'Job is already on hold.' });
     }
@@ -348,6 +359,9 @@ router.put('/:id/cancel', protect, authorize('ADMIN_OFFICER', 'ADMIN'), async (r
 
     if (job.status === 'CANCELLED') {
       return res.status(400).json({ message: 'Job is already cancelled' });
+    }
+    if (['REVIEW', 'COMPLETED'].includes(job.status) || isJobCompletedState(job)) {
+      return res.status(400).json({ message: 'Cannot cancel a job that is in review or completed.' });
     }
 
     job.status = 'CANCELLED';
@@ -941,6 +955,429 @@ router.put('/:id/monitor-split', protect, authorize('HEAD'), async (req, res) =>
     res.json({ message: 'Parameters successfully moved', sourceInstance, targetInstance });
   } catch (error) {
     res.status(500).json({ message: 'Error splitting parameters', error: error.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  ADMIN OFFICER REVIEW LIFECYCLE ROUTES (SP-3 P19)
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function resolveReviewUserAccount(userId, label) {
+  if (!userId) return { userId: null, name: '' };
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(String(userId))) {
+    const err = new Error(`Invalid ${label} user ID`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const account = await User.findById(userId).select('name role').lean();
+  if (!account || !['HEAD', 'ASSISTANT'].includes(account.role)) {
+    const err = new Error(`${label} must be a HEAD or ASSISTANT user account`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return { userId: account._id, name: account.name };
+}
+
+async function applyJobReviewMetadata(targetJob, payload = {}) {
+  if (!targetJob || !payload) return [];
+
+  if (payload.abbreviations !== undefined) {
+    targetJob.abbreviations = String(payload.abbreviations);
+  }
+
+  if (payload.notes !== undefined) {
+    targetJob.notes = String(payload.notes);
+  }
+
+  if (payload.reviewer !== undefined) {
+    const reviewerId = typeof payload.reviewer === 'object' ? payload.reviewer?.userId : payload.reviewer;
+    targetJob.reviewer = await resolveReviewUserAccount(reviewerId, 'Reviewer');
+  }
+
+  if (payload.signatories !== undefined && typeof payload.signatories === 'object') {
+    if (!targetJob.signatories) targetJob.signatories = {};
+    if (payload.signatories.chemical !== undefined) {
+      const chemId = typeof payload.signatories.chemical === 'object'
+        ? payload.signatories.chemical?.userId
+        : payload.signatories.chemical;
+      targetJob.signatories.chemical = await resolveReviewUserAccount(chemId, 'Chemical signatory');
+    }
+    if (payload.signatories.micro !== undefined) {
+      const microId = typeof payload.signatories.micro === 'object'
+        ? payload.signatories.micro?.userId
+        : payload.signatories.micro;
+      targetJob.signatories.micro = await resolveReviewUserAccount(microId, 'Microbiology signatory');
+    }
+  }
+
+  // Update per-job parameter display names (e.g. adding * or tweaking label for the report)
+  // without altering global Parameter master records, and sync active TestInstance results
+  // so exportRoutes attaches results cleanly without duplicates.
+  if (Array.isArray(payload.paramNames) && payload.paramNames.length > 0) {
+    const renameByKey = new Map();
+    const renameByOldName = new Map();
+    for (const item of payload.paramNames) {
+      const nextName = typeof item?.name === 'string' ? item.name.trim() : '';
+      if (!nextName) continue;
+      const key = String(item?.parameterId || item?.key || '');
+      const oldName = typeof item?.oldName === 'string' ? item.oldName.trim() : '';
+      if (key) renameByKey.set(key, nextName);
+      if (oldName) renameByOldName.set(oldName.toLowerCase(), nextName);
+    }
+
+    const appliedRenames = [];
+    for (const param of targetJob.parameters || []) {
+      const pKey = String(param.parameterId?._id || param.parameterId || param._id || param.name || '');
+      const currentName = String(param.name || '').trim();
+      const matchedName =
+        (pKey && renameByKey.get(pKey)) ||
+        (currentName && renameByOldName.get(currentName.toLowerCase()));
+      if (matchedName && matchedName !== param.name) {
+        appliedRenames.push({
+          key: pKey,
+          prevName: param.name,
+          nextName: matchedName
+        });
+        param.name = matchedName;
+      }
+    }
+
+    if (appliedRenames.length > 0) {
+      const activeInstances = await TestInstance.find({
+        jobId: targetJob._id,
+        status: { $in: ['PENDING', 'PENDING_HEAD_REVIEW', 'COMPLETED'] }
+      });
+      for (const inst of activeInstances) {
+        let changed = false;
+        for (const r of inst.results || []) {
+          const rKey = String(r.parameterId?._id || r.parameterId || r._id || r.name || '');
+          const rNameLower = String(r.name || '').trim().toLowerCase();
+          const rename = appliedRenames.find(
+            (ar) => (rKey && ar.key === rKey) || (rNameLower && ar.prevName && ar.prevName.trim().toLowerCase() === rNameLower)
+          );
+          if (rename && r.name !== rename.nextName) {
+            r.name = rename.nextName;
+            changed = true;
+          }
+        }
+        if (changed) {
+          await inst.save();
+        }
+      }
+    }
+  }
+
+  const globalScopeUpdates = [];
+  if (Array.isArray(payload.paramScopes) && payload.paramScopes.length > 0) {
+    const scopeMap = new Map();
+    for (const item of payload.paramScopes) {
+      const key = String(item?.parameterId || item?.key || '');
+      const parsed = parseNablScope(item?.nablScope, null);
+      if (!parsed) {
+        const err = new Error("nablScope must be 'nabl' or 'non_nabl'");
+        err.statusCode = 400;
+        throw err;
+      }
+      if (key) scopeMap.set(key, parsed);
+    }
+
+    for (const param of targetJob.parameters || []) {
+      const pKey = String(param.parameterId?._id || param.parameterId || param._id || param.name || '');
+      if (pKey && scopeMap.has(pKey)) {
+        const nextScope = scopeMap.get(pKey);
+        param.nablScope = nextScope;
+        if (param.parameterId) {
+          globalScopeUpdates.push({
+            parameterId: param.parameterId?._id || param.parameterId,
+            nablScope: nextScope
+          });
+        }
+      }
+    }
+  }
+
+  return globalScopeUpdates;
+}
+
+/**
+ * Shared handler for saving review drafts and finalizing review (including Hybrid sibling
+ * parameter swapping and 0-parameter Hybrid-to-NABL/Non-NABL conversion).
+ */
+async function processReviewSubmission({ job, body, reqUser, finalize = false }) {
+  if (job.status !== 'REVIEW') {
+    const err = new Error('Job is not in REVIEW state');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (finalize && job.pendingParamAmendments?.status && job.pendingParamAmendments.status !== 'NONE') {
+    const err = new Error('Cannot finalize job while parameter amendments are pending');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let sibling = null;
+  if (job.siblingJobId) {
+    sibling = await Job.findById(job.siblingJobId);
+    if (sibling && sibling.status === 'CANCELLED') {
+      sibling = null;
+    }
+    if (sibling && sibling.status !== 'REVIEW') {
+      const err = new Error(`Hybrid sibling job ${sibling.jobCode} must also be in REVIEW state`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (finalize && sibling && sibling.pendingParamAmendments?.status && sibling.pendingParamAmendments.status !== 'NONE') {
+      const err = new Error(`Cannot finalize while sibling job ${sibling.jobCode} has pending parameter amendments`);
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  const { siblingSwap, siblingDraft } = body || {};
+  let conversionInfo = null;
+
+  if (siblingSwap && sibling) {
+    const isPrimaryNabl = job.sample?.nabl_type === 'Nabl';
+    const nablJob = isPrimaryNabl ? job : sibling;
+    const nonNablJob = isPrimaryNabl ? sibling : job;
+    const nablParamIds = Array.isArray(siblingSwap.nablParamIds) ? siblingSwap.nablParamIds : [];
+    const nonNablParamIds = Array.isArray(siblingSwap.nonNablParamIds) ? siblingSwap.nonNablParamIds : [];
+
+    // Check 0-parameter edge case before mutating any documents
+    const isNablEmpty = nablParamIds.length === 0;
+    const isNonNablEmpty = nonNablParamIds.length === 0;
+    if ((isNablEmpty || isNonNablEmpty) && !siblingSwap.confirmEmptySiblingConversion) {
+      if (isNablEmpty && isNonNablEmpty) {
+        const err = new Error('Cannot leave both Hybrid sibling jobs with 0 parameters');
+        err.statusCode = 400;
+        throw err;
+      }
+      const emptyJob = isNablEmpty ? nablJob : nonNablJob;
+      const remainingJob = isNablEmpty ? nonNablJob : nablJob;
+      return {
+        requiresConversionConfirm: true,
+        emptyJobCode: emptyJob.jobCode,
+        remainingJobCode: remainingJob.jobCode,
+        remainingType: remainingJob.sample?.nabl_type === 'Nabl' ? 'NABL' : 'Non-NABL'
+      };
+    }
+
+    await migrateSwappedParametersAndResults({
+      nablJob,
+      nonNablJob,
+      nablParamIds,
+      nonNablParamIds,
+      reqUser
+    });
+
+    if (isNablEmpty || isNonNablEmpty) {
+      const emptyJob = isNablEmpty ? nablJob : nonNablJob;
+      const remainingJob = isNablEmpty ? nonNablJob : nablJob;
+      conversionInfo = { emptyJob, remainingJob };
+    }
+  }
+
+  const globalScopeUpdates = [
+    ...(await applyJobReviewMetadata(job, body))
+  ];
+  if (sibling && siblingDraft) {
+    globalScopeUpdates.push(...(await applyJobReviewMetadata(sibling, siblingDraft)));
+  }
+
+  await syncGlobalParameterScopes(globalScopeUpdates);
+
+  if (conversionInfo) {
+    await convertEmptyHybridSibling({
+      emptyJob: conversionInfo.emptyJob,
+      remainingJob: conversionInfo.remainingJob,
+      reqUser
+    });
+  }
+
+  const activeJobs = conversionInfo
+    ? [conversionInfo.remainingJob]
+    : (sibling ? [job, sibling] : [job]);
+
+  if (finalize) {
+    const finalizedAt = new Date();
+    for (const target of activeJobs) {
+      target.status = 'COMPLETED';
+      target.reviewCompletedAt = finalizedAt;
+      target.finalizedBy = reqUser._id;
+      if (!Array.isArray(target.history)) target.history = [];
+      target.history.push({
+        action: 'COMPLETED',
+        by: reqUser._id,
+        note: 'Finalized after Admin Officer review',
+        timestamp: finalizedAt
+      });
+    }
+  }
+
+  for (const target of activeJobs) {
+    normalizeLegacySpecialProfiles(target);
+    await target.save({ validateBeforeSave: false });
+  }
+
+  const primaryOut = conversionInfo ? conversionInfo.remainingJob : job;
+  const siblingOut = conversionInfo ? null : sibling;
+
+  return {
+    requiresConversionConfirm: false,
+    job: primaryOut,
+    sibling: siblingOut,
+    convertedFromHybrid: Boolean(conversionInfo)
+  };
+}
+
+// PUT /api/jobs/:id/review-draft — Save abbreviations, signatories, global param scopes, or Hybrid swap
+router.put('/:id/review-draft', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
+  try {
+    const job = await Job.findById(req.params.id);
+    if (!job) return res.status(404).json({ message: 'Job not found' });
+
+    const result = await processReviewSubmission({
+      job,
+      body: req.body || {},
+      reqUser: req.user,
+      finalize: false
+    });
+
+    if (result.requiresConversionConfirm) {
+      return res.status(409).json(result);
+    }
+
+    if (req.app.get('io')) {
+      req.app.get('io').emit('JOB_UPDATED');
+    }
+
+    res.json({
+      message: 'Review draft saved',
+      job: result.job,
+      sibling: result.sibling,
+      convertedFromHybrid: result.convertedFromHybrid
+    });
+  } catch (error) {
+    const status = error.statusCode || 500;
+    res.status(status).json({ message: status === 400 ? error.message : 'Error saving review draft', error: error.message });
+  }
+});
+
+// PUT /api/jobs/:id/finalize-review — Finalize job(s) from REVIEW to COMPLETED
+// FUTURE BIDIRECTIONAL FLOW NOTE: Currently transitions REVIEW -> COMPLETED unidirectionally.
+// Future return-to-testing can introduce a separate PUT /api/jobs/:id/return-to-testing route
+// resetting job.status = 'ACTIVE' and selected distribution[dept].status = 'PENDING' without wiping results.
+router.put('/:id/finalize-review', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
+  try {
+    const job = await Job.findById(req.params.id);
+    if (!job) return res.status(404).json({ message: 'Job not found' });
+
+    const result = await processReviewSubmission({
+      job,
+      body: req.body || {},
+      reqUser: req.user,
+      finalize: true
+    });
+
+    if (result.requiresConversionConfirm) {
+      return res.status(409).json(result);
+    }
+
+    const finalizedList = result.sibling ? [result.job, result.sibling] : [result.job];
+    for (const finJob of finalizedList) {
+      audit('JOB_FINALIZED', {
+        req,
+        message: `Job ${finJob.jobCode} finalized by ${req.user.name || 'Admin Officer'}`,
+        target: { model: 'Job', documentId: finJob._id.toString(), identifier: finJob.jobCode }
+      });
+    }
+
+    await notifyAdmins({
+      type: 'SUCCESS',
+      title: 'Job Finalized',
+      message: `${finalizedList.map((j) => j.jobCode).join(' & ')} finalized after Admin Officer review.`,
+      relatedJobId: result.job._id
+    });
+
+    if (req.app.get('io')) {
+      req.app.get('io').emit('JOB_FINALIZED', {
+        jobId: result.job._id,
+        siblingJobId: result.sibling?._id || null
+      });
+      req.app.get('io').emit('JOB_UPDATED');
+    }
+
+    res.json({
+      message: 'Job finalized successfully',
+      job: result.job,
+      sibling: result.sibling,
+      convertedFromHybrid: result.convertedFromHybrid
+    });
+  } catch (error) {
+    const status = error.statusCode || 500;
+    res.status(status).json({ message: status === 400 ? error.message : 'Error finalizing review', error: error.message });
+  }
+});
+
+// PUT /api/jobs/:id/move-to-review — Legacy compatibility toggle for COMPLETED jobs before LEGACY_REVIEW_CUTOFF_DATE
+router.put('/:id/move-to-review', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
+  try {
+    const job = await Job.findById(req.params.id);
+    if (!job) return res.status(404).json({ message: 'Job not found' });
+
+    if (!isLegacyReviewEligible(job)) {
+      return res.status(400).json({
+        message: 'Only completed jobs created before the legacy cutoff date can be moved to review.'
+      });
+    }
+
+    const targets = [job];
+    if (job.siblingJobId) {
+      const sibling = await Job.findById(job.siblingJobId);
+      if (sibling && sibling.status !== 'CANCELLED' && sibling.status !== 'REVIEW') {
+        if (!isLegacyReviewEligible(sibling)) {
+          return res.status(400).json({
+            message: `Hybrid sibling job ${sibling.jobCode} is not eligible for legacy review switch.`
+          });
+        }
+        targets.push(sibling);
+      }
+    }
+
+    const now = new Date();
+    for (const target of targets) {
+      target.status = 'REVIEW';
+      if (!Array.isArray(target.history)) target.history = [];
+      target.history.push({
+        action: 'MOVED_TO_REVIEW',
+        by: req.user._id,
+        note: 'Legacy completed job moved to review',
+        timestamp: now
+      });
+      normalizeLegacySpecialProfiles(target);
+      await target.save({ validateBeforeSave: false });
+
+      audit('JOB_MOVED_TO_REVIEW', {
+        req,
+        message: `Legacy job ${target.jobCode} moved from COMPLETED to REVIEW by ${req.user.name || 'Admin Officer'}`,
+        target: { model: 'Job', documentId: target._id.toString(), identifier: target.jobCode }
+      });
+    }
+
+    if (req.app.get('io')) {
+      req.app.get('io').emit('JOB_REVIEW', { jobId: job._id });
+      req.app.get('io').emit('JOB_UPDATED');
+    }
+
+    res.json({
+      message: 'Job moved to review',
+      job,
+      sibling: targets[1] || null
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Error moving job to review', error: error.message });
   }
 });
 

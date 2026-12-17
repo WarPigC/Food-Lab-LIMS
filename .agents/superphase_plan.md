@@ -8,7 +8,7 @@
 |---|---|---|---|
 | SP1 | MVP Delivery | F1, B6, B5, F12, F5, F10, F4, F17, B2, B3 | ✅ Complete |
 | SP2 | Core Stability | F14, B1, F8, F15, F13, F2, F16, F18, F19, F20, F9, B12, B13, B14, C8, F23 | 🟡 Partially Complete (Report Track Parallel) |
-| SP3 | UX Polish + Infrastructure | B4, B7, B8, B9, B10, B11, B15, B16, F7, F3, F6, F22, F25, F26, F27, F28, F29, C2, C3, C4, C5, C6 | 🔄 Ongoing (P1 to P17 Complete) |
+| SP3 | UX Polish + Infrastructure | B4, B7, B8, B9, B10, B11, B15, B17, B16, F7, F3, F6, F22, F25, F26, F27, F28, F29, F30, C2, C3, C4, C5, C6 | 🔄 Ongoing (P1 to P18 Complete) |
 | SP4 | Documentation | F11 | Future |
 | SP5 | Future (No Start Date) | C1, C7 | Deferred |
 
@@ -927,12 +927,14 @@ The current `ModalContext` implementation supports fixed views: `confirm`, `erro
 | SP3.P15 | F2-ext | PageHeader Integration: Admin Officer Job Distributor + Activity Logs | ✅ Done |
 | SP3.P16 | B11 | History & Timeline Display Overhaul | ✅ Done |
 | SP3.P17 | **B15** | **Comprehensive System Hardening & Unauthenticated Codebase Isolation** | ✅ Done |
-| SP3.P18 | **B16** | **Data Settings Special Profiles 404 & Baseline Auto-Seeding** | ⬜ Upcoming |
+| SP3.P17b | **B17** | **Schema Desync (`specialProfiles`) & Approve/ULR State Race Condition Fix** | ✅ Done |
+| SP3.P18 | **B16** | **Data Settings Special Profiles 404 & Baseline Auto-Seeding** | ✅ Done |
 | SP3.P19 | **F25** | **"Review" Intermediary Job State & Dedicated Review Tab** | ⬜ Upcoming |
 | SP3.P20 | **F26** | **Custom Job-Specific Parameter Subsetting for Special Profiles (Water ISO & Pesticides Modal)** | ⬜ Upcoming |
 | SP3.P21 | **F27** | **Completed Job Amendment Lifecycle & Amended Report Protocol (-A Suffix, Date Extension, Abbreviations)** | ⬜ Upcoming |
 | SP3.P22 | **F28** | **Product Master: Dedicated Product-Specific Parameters & Methods (TODO - Pending Confirmation)** | 📋 Planning TODO |
 | SP3.P23 | **F29** | **Standardized Test Method Year Versioning (TODO - Pending Confirmation)** | 📋 Planning TODO |
+| SP3.P24 | **F30** | **Water ISO 10500 Mutable Parameters & Post-Mutability Report Sync (TODO)** | 📋 Planning TODO |
 
 ---
 
@@ -1530,11 +1532,38 @@ The implementation is structured into two clean stages:
 | SP3.P17.15 | Verify production build produces clean code-split chunks with zero monolithic bundle warnings | ✅ Complete |
 | SP3.P17.16 | Verify all 42 Playwright frontend tests and 134 Jest backend tests pass with zero regressions | ✅ Complete |
 
-> ✅ Completed. Full hardening delivered: Root Auth Gate, dual-mode authentication supporting both httpOnly session cookies and Bearer headers, double-submit cookie CSRF protection on mutating endpoints, WebSocket cookie parsing, and in-place ReAuthModal renewal. All 134 Jest backend tests (including 17 dedicated cookie and CSRF test cases) and 42 Playwright frontend tests passing with zero regressions.
+> ✅ Completed (commits `604de93`, `6ba7e1f`). Full hardening delivered: Root Auth Gate, dual-mode authentication supporting both httpOnly session cookies and Bearer headers, double-submit cookie CSRF protection on mutating endpoints, WebSocket cookie parsing, and in-place ReAuthModal renewal. All 134 Jest backend tests (including 17 dedicated cookie, CSRF, and security-header test cases in `backend/__tests__/cookieCsrfAuth.test.js`) and 42 Playwright frontend tests passing with zero regressions.
+>
+> **Follow-up Refactor (commit `ac4e194`, 2026-11-20: improved loading time)**: Collapsed the `React.lazy(() => import('./AuthenticatedApp'))` wrapper (`AuthenticatedApp.jsx` deleted) back into `frontend/src/App.jsx` with `ProtectedRoute` and wildcard unauthenticated `<Navigate to="/login" replace />` redirect, and updated `frontend/src/context/AuthContext.jsx` to synchronously hydrate `user` from `localStorage` + `jwtDecode` on initial mount (`loading` initialized to `false`, background `job-groups` sync for `ADMIN_OFFICER`) to eliminate initial loading-screen flicker.
+>
+> **Cookie-Only Cleanup (commit `fa45edcd`, 2026-12-15: ulr bug + SP-3 P17)**: Completed the frontend transition to cookie-only auth by removing `token` / `jwtDecode` from `AuthContext.jsx` (`localStorage.removeItem('token')`) and stripping manual `Authorization` headers across frontend components.
 
 ---
 
-### SP3.P18: B16 - Data Settings Special Profiles 404 & Baseline Auto-Seeding
+### SP3.P17b: B17 - Schema Desync (`specialProfiles`) & Approve/ULR State Race Condition Fix ✅
+
+**Files**: `backend/utils/ulrService.js`, `backend/routes/tests/testResultRoutes.js`, `backend/scripts/fixProdWaterIsoVariants.js`, `backend/__tests__/reviewHardening.test.js`, `.agents/rules/Diagnosing with SystemLogs.md`
+
+**Severity**: Critical (Production Approval Crash, ULR Counter Leak & Stuck Jobs)
+
+**Root Causes Fixed**:
+1. **Legacy Boolean Schema Desync**: Older production `Job` documents stored `specialProfiles.waterIso10500` or `fattyAcids` as raw booleans instead of `{ enabled, variant }`. When HEAD clicked Approve, `job.save()` failed on nested dot-path updates after `TestInstance` was already saved as `COMPLETED` and `UlrCounter` had incremented, leaking ULR numbers and leaving jobs stuck.
+2. **Non-Atomic Review Transitions & Race Conditions**: Concurrent `APPROVE` requests could both pass `status === 'PENDING_HEAD_REVIEW'` before persistence.
+3. **Unlogged 500s & Missing Input Validation**: Invalid `:id` strings (`CastError`) and non-array `selectedParams` lacked early 400 guards, and `/review` errors bypassed structured `SystemLog` stack capture.
+
+| Subphase | Task | Status |
+|---|---|---|
+| SP3.P17b.1 | **`ulrService.js` normalization & rollback**: Added `normalizeLegacySpecialProfiles(job)`, duplicate-ULR conflict check on `reservedUlrSlot`, conditional atomic `rollbackUlrCounterSlot`, and transactional-style `assignUlrAndSaveJob` wrapper | ✅ Complete |
+| SP3.P17b.2 | **`testResultRoutes.js` atomic approve & rollback**: Replaced `instance.save()` on `APPROVE` with atomic `TestInstance.findOneAndUpdate({ _id, createdBy, status: 'PENDING_HEAD_REVIEW' }, ...)`, extracted `syncJobCompletionOnApproval`, and rolled back `TestInstance` to `prevState` if Job/ULR persistence fails | ✅ Complete |
+| SP3.P17b.3 | **`testResultRoutes.js` validation & diagnostics**: Added `ObjectId.isValid` and `Array.isArray(selectedParams)` guards plus centralized `handleRouteError` (clean 400s for `CastError`/`ValidationError`, full stack traces written to `SystemLog` on 500) | ✅ Complete |
+| SP3.P17b.4 | **Production data repair & runbook**: Created `backend/scripts/fixProdWaterIsoVariants.js` (dry-run by default; `--prod`, `--apply`, `--skip-stuck`) and documented prod log diagnostics in `.agents/rules/Diagnosing with SystemLogs.md` | ✅ Complete |
+| SP3.P17b.5 | **Hardening test suite & regression verification**: Added `backend/__tests__/reviewHardening.test.js` (5 test cases); verified all 16 backend Jest suites (139/139 tests) pass | ✅ Complete |
+
+> ✅ Completed (commits `5232bfa`, `fa45edcd`). Files created: `backend/__tests__/reviewHardening.test.js`, `backend/scripts/fixProdWaterIsoVariants.js`, `backend/scripts/fixNonNablWithUlr.js`, `.agents/rules/Diagnosing with SystemLogs.md`. Files modified: `backend/utils/ulrService.js`, `backend/utils/serialUtils.js`, `backend/routes/tests/testResultRoutes.js`, `backend/routes/jobs/jobCrudRoutes.js`. Verified 16 backend Jest suites (139/139 tests) passing.
+
+---
+
+### SP3.P18: B16 - Data Settings Special Profiles 404 & Baseline Auto-Seeding ✅
 
 **Files**: `backend/routes/specialProfileRoutes.js`, `backend/server.js`, `frontend/src/pages/Settings/SpecialProfileSettings.jsx`
 
@@ -1558,12 +1587,14 @@ The error is intercepted by the global modal daemon, rendering the Profiles tab 
 3. **Frontend Resilience**:
    In `SpecialProfileSettings.jsx`, handle empty or error states gracefully with a non-blocking UI alert rather than allowing unhandled 404 rejections to trip the global error modal.
 
-| Subphase | Task |
-|---|---|
-| SP3.P18.1 | In `backend/routes/specialProfileRoutes.js`, implement auto-seeding fallback from `SPECIAL_PROFILE_CONSTANTS` when a requested profile key is missing from the database |
-| SP3.P18.2 | In `backend/server.js`, add database connection hook to verify and seed missing special profile collections on startup |
-| SP3.P18.3 | In `frontend/src/pages/Settings/SpecialProfileSettings.jsx`, add error guards and empty-state handling so missing profiles do not trigger global 404 error modals |
-| SP3.P18.4 | Verify Data Settings > Profiles loads cleanly in development and staging with zero console errors |
+| Subphase | Task | Status |
+|---|---|---|
+| SP3.P18.1 | In `backend/routes/specialProfileRoutes.js` (and `backend/utils/specialProfileSeeder.js`), implement auto-seeding fallback from `SPECIAL_PROFILE_CONSTANTS` when profiles or `waterIso10500` `full`/`short` variants are missing from the database | ✅ Complete |
+| SP3.P18.2 | In `backend/server.js`, add database connection hook to verify and seed missing special profile collections and baseline variants on startup, plus fallback in `jobCrudRoutes.js` and `testAssignmentRoutes.js` | ✅ Complete |
+| SP3.P18.3 | In `frontend/src/pages/Settings/SpecialProfileSettings.jsx`, add error guards and empty/error-state handling with Retry, fetch `full`/`short` Water ISO variants read-only, and add placeholder CRUD buttons with no mutation logic yet | ✅ Complete |
+| SP3.P18.4 | Verify Data Settings > Profiles loads cleanly with backend Jest suite (`17/17` suites, `150/150` tests) and Playwright E2E tests | ✅ Complete |
+
+> ✅ Completed (2026-12-15). Files created: `backend/utils/specialProfileSeeder.js`, `backend/__tests__/specialProfiles.test.js`. Files modified: `backend/server.js`, `backend/routes/specialProfileRoutes.js`, `backend/routes/jobs/jobCrudRoutes.js`, `backend/routes/tests/testAssignmentRoutes.js`, `frontend/src/pages/Settings/SpecialProfileSettings.jsx`, `frontend/e2e/head.spec.js`. Verified 17/17 backend Jest suites (150/150 tests) passing, clean Vite production build, and 42/43 Playwright E2E tests passing (1 unrelated pre-existing title failure in `smoke.spec.js`). Note: `waterIso10500` remains read-only with placeholder CRUD buttons wired; full mutability and report sync are deferred to `SP3.P24 (F30)`.
 
 ---
 
@@ -1688,6 +1719,19 @@ When a client requests additional parameters on a job that has already reached `
 **Scope & Goals**:
 - Regulatory accreditation (NABL / ISO 17025) requires test methods to cite the specific approved publication year (e.g., `IS 5424 (2024)` or `IS 3025 (Part 16): 2023`).
 - Cross-reference lab scope documentation to attach exact verified publication years to all test methods across chemistry and microbiology.
+
+---
+
+### SP3.P24: F30 - Water ISO 10500 Mutable Parameters & Post-Mutability Report Sync (TODO)
+
+**Files**: `backend/routes/specialProfileRoutes.js`, `backend/services/waterIsoReportGenerator.js`, `backend/utils/specialProfileSeeder.js`, `frontend/src/pages/Settings/SpecialProfileSettings.jsx`
+
+**Status**: 📋 Planning TODO (Deferred until Water ISO DB schema and report generation updates are ready)
+
+**Scope & Goals**:
+- **Unlock Backend Mutations**: Remove the `403` immutability lock on `waterIso10500` in `backend/routes/specialProfileRoutes.js` (`PUT /:key/parameters` and `PUT /:key/variants/:variantKey/parameters`), keep `waterIso10500.parameters` synced with the `full` variant, and enforce validation (e.g., reject empty parameter names with HTTP 400).
+- **Wire Frontend CRUD Logic**: Connect the placeholder CRUD buttons (`Add Parameter`, `Save Changes`, row `Delete`) in `frontend/src/pages/Settings/SpecialProfileSettings.jsx` for both `full` and `short` variants, and enable editing of parameter fields (`name`, `unit`, `testMethod`, `requirement`, `permissibleLimit`, `isCategoryHeader`).
+- **Post-Mutability Report Sync**: Update `backend/services/waterIsoReportGenerator.js` (coordinated with `SP3.P20 / F26` subsetting) so added, renamed, reordered, or deleted Water ISO parameters render accurately in generated DOCX/PDF reports instead of relying solely on static template rows.
 
 ---
 

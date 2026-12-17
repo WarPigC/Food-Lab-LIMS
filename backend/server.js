@@ -24,6 +24,7 @@ if (fs.existsSync(envLocalPath)) {
 
 // Logging
 const { initMongoTransport, logError } = require('./utils/logger');
+const { ensureSpecialProfilesSeeded } = require('./utils/specialProfileSeeder');
 const requestLogger = require('./middlewares/requestLogger');
 const { globalErrorHandler, apiNotFoundHandler } = require('./utils/errorHandler');
 
@@ -142,10 +143,19 @@ const mongooseOptions = {
   socketTimeoutMS: 45000,
 };
 mongoose.connect(mongoUri, mongooseOptions)
-  .then(() => {
+  .then(async () => {
     console.log('Connected to MongoDB Atlas');
     // Initialize MongoDB logging transport now that DB is connected
     initMongoTransport();
+    try {
+      await ensureSpecialProfilesSeeded();
+    } catch (seedErr) {
+      console.error('Warning: Failed to seed baseline special profiles on startup:', seedErr.message);
+      logError('SPECIAL_PROFILE_SEED_ERROR', {
+        message: `Startup special profile seeding failed: ${seedErr.message}`,
+        error: { name: seedErr.name, message: seedErr.message, stack: seedErr.stack }
+      });
+    }
     const PORT = process.env.PORT || 5000;
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`Server running on port ${PORT}`);

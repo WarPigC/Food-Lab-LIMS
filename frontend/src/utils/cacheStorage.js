@@ -14,6 +14,8 @@ const IDB_KEYS = new Set([
   'aiper_transfers_out',
   'aiper_jobs_monitoring',
   'aiper_jobs_monitoring_all',
+  'aiper_jobs_review',
+  'aiper_jobs_review_all',
 ]);
 
 /**

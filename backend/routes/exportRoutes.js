@@ -29,6 +29,9 @@ const getPopulatedJob = async (jobId) => {
     .populate('createdBy', 'name email role')
     .populate('distribution.micro.assignedHead', 'name')
     .populate('distribution.chemical.assignedHead', 'name')
+    .populate('reviewer.userId', 'name')
+    .populate('signatories.chemical.userId', 'name')
+    .populate('signatories.micro.userId', 'name')
     .populate('parameters.parameterId', 'name type unit');
 };
 
@@ -183,7 +186,7 @@ router.get('/report/:jobId', protect, async (req, res) => {
  * @route POST /api/export/report/:jobId/upload
  * @query type - 'nabl' or 'non_nabl'
  */
-router.post('/report/:jobId/upload', protect, upload.single('reportDoc'), async (req, res) => {
+router.post('/report/:jobId/upload', protect, authorize('ADMIN_OFFICER', 'HEAD'), upload.single('reportDoc'), async (req, res) => {
   try {
     const { jobId } = req.params;
     const { type = 'non_nabl' } = req.query;
@@ -247,7 +250,7 @@ router.post('/report/:jobId/upload', protect, upload.single('reportDoc'), async 
  * @route POST /api/export/report/:jobId/revert
  * @query type - 'nabl' or 'non_nabl'
  */
-router.post('/report/:jobId/revert', protect, async (req, res) => {
+router.post('/report/:jobId/revert', protect, authorize('ADMIN_OFFICER', 'HEAD'), async (req, res) => {
   try {
     const { jobId } = req.params;
     const { type = 'non_nabl' } = req.query;

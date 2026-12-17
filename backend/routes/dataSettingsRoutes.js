@@ -5,7 +5,7 @@ const Parameter = require('../models/Parameter');
 const Job = require('../models/Job');
 const { protect } = require('../middlewares/authMiddleware');
 const { invalidateByPrefix } = require('../utils/serverCache');
-const { buildFlexibleParamRegex } = require('../utils/parameterUtils');
+const { buildFlexibleParamRegex, parseNablScope } = require('../utils/parameterUtils');
 
 // ═══════════════════════════════════
 //  GROUPS
@@ -213,9 +213,14 @@ router.put('/subgroups/:id/categories', protect, async (req, res) => {
 // POST /api/data-settings/subgroups/:id/parameters — Add a parameter to a subgroup
 router.post('/subgroups/:id/parameters', protect, async (req, res) => {
   try {
-    const { name, type, unit } = req.body;
+    const { name, type, unit, nablScope } = req.body;
     if (!name?.trim() || !type || !unit?.trim()) {
       return res.status(400).json({ message: 'name, type, and unit are required' });
+    }
+
+    const parsedScope = parseNablScope(nablScope, 'non_nabl');
+    if (!parsedScope) {
+      return res.status(400).json({ message: "nablScope must be 'nabl' or 'non_nabl'" });
     }
 
     const subGroupDoc = await ParameterGroup.findById(req.params.id);
@@ -230,7 +235,8 @@ router.post('/subgroups/:id/parameters', protect, async (req, res) => {
         name: name.trim(),
         type,
         unit: unit.trim(),
-        s_no
+        s_no,
+        nablScope: parsedScope
       });
     }
 

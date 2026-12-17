@@ -71,6 +71,7 @@ export default function GroupSettings() {
     name: "",
     type: "Chemical",
     unit: "",
+    nablScope: "non_nabl",
   });
 
   const handleEditSpecification = async (p) => {
@@ -99,21 +100,16 @@ export default function GroupSettings() {
     }
 
     try {
-      const token = localStorage.getItem("token");
-      const headers = { Authorization: `Bearer ${token}` };
-
       await Promise.all([
         fetchWithCache(
           `${API_URL}/api/parameter-groups/all`,
           CACHE_KEYS.GROUPS,
           setData,
-          headers,
         ),
         fetchWithCache(
           `${API_URL}/api/parameters`,
           CACHE_KEYS.GLOBAL_PARAMS,
           setGlobalParameters,
-          headers,
         ).finally(() => setParamsLoading(false)),
       ]);
     } catch (err) {
@@ -170,13 +166,9 @@ export default function GroupSettings() {
   const handleAddGroup = async () => {
     if (!newGroupName.trim()) return;
     try {
-      const token = localStorage.getItem("token");
       await axios.post(
         `${API_URL}/api/data-settings/groups`,
         { name: newGroupName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setNewGroupName("");
       setIsAddingGroup(false);
@@ -194,13 +186,9 @@ export default function GroupSettings() {
       return;
     }
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/groups/${encodeURIComponent(oldName)}`,
         { newName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setEditingGroupId(null);
       if (selectedGroup === oldName) setSelectedGroup(newName);
@@ -221,12 +209,8 @@ export default function GroupSettings() {
     });
     if (!confirmed) return;
     try {
-      const token = localStorage.getItem("token");
       await axios.delete(
         `${API_URL}/api/data-settings/groups/${encodeURIComponent(name)}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       if (selectedGroup === name) {
         setSelectedGroup(null);
@@ -247,13 +231,9 @@ export default function GroupSettings() {
   const handleAddSubgroup = async (group) => {
     if (!newSubgroupName.trim()) return;
     try {
-      const token = localStorage.getItem("token");
       await axios.post(
         `${API_URL}/api/data-settings/subgroups`,
         { group, subGroup: newSubgroupName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setNewSubgroupName("");
       setIsAddingSubgroup(false);
@@ -278,13 +258,9 @@ export default function GroupSettings() {
     }
 
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/subgroups/${doc._id}`,
         { newName },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setEditingSubgroupId(null);
       invalidateCache(CACHE_KEYS.GROUPS);
@@ -304,10 +280,7 @@ export default function GroupSettings() {
     });
     if (!confirmed) return;
     try {
-      const token = localStorage.getItem("token");
-      await axios.delete(`${API_URL}/api/data-settings/subgroups/${doc._id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await axios.delete(`${API_URL}/api/data-settings/subgroups/${doc._id}`);
       if (selectedSubgroup?._id === doc._id) setSelectedSubgroup(null);
       invalidateCache(CACHE_KEYS.GROUPS);
       fetchData();
@@ -328,13 +301,9 @@ export default function GroupSettings() {
       newCategory.trim(),
     ];
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/subgroups/${selectedSubgroup._id}/categories`,
         { categories: updatedCategories },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       setNewCategory("");
       invalidateCache(CACHE_KEYS.GROUPS);
@@ -351,13 +320,9 @@ export default function GroupSettings() {
       (c) => c !== catToRemove,
     );
     try {
-      const token = localStorage.getItem("token");
       await axios.put(
         `${API_URL}/api/data-settings/subgroups/${selectedSubgroup._id}/categories`,
         { categories: updatedCategories },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
       invalidateCache(CACHE_KEYS.GROUPS);
       fetchData();
@@ -392,19 +357,16 @@ export default function GroupSettings() {
     }
 
     try {
-      const token = localStorage.getItem("token");
       await axios.post(
         `${API_URL}/api/parameters`,
         {
           name: trimmedName,
           type: newParam.type,
           unit: trimmedUnit,
+          nablScope: newParam.nablScope || "non_nabl",
         },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        }
       );
-      setNewParam({ name: "", type: "Chemical", unit: "" });
+      setNewParam({ name: "", type: "Chemical", unit: "", nablScope: "non_nabl" });
       setIsAddingParam(false);
       invalidateCache(CACHE_KEYS.GLOBAL_PARAMS);
       fetchData();
@@ -423,10 +385,7 @@ export default function GroupSettings() {
     });
     if (!confirmed) return;
     try {
-      const token = localStorage.getItem("token");
-      await axios.delete(`${API_URL}/api/parameters/${paramId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await axios.delete(`${API_URL}/api/parameters/${paramId}`);
       invalidateCache(CACHE_KEYS.GLOBAL_PARAMS);
       fetchData();
       toast.success("Parameter deleted successfully.");
@@ -451,19 +410,28 @@ export default function GroupSettings() {
         return;
       }
     }
+    const previousList = globalParameters;
+    setGlobalParameters((prev) =>
+      prev.map((item) =>
+        String(item._id) === String(paramId) ? { ...item, [field]: value } : item
+      )
+    );
     try {
-      const token = localStorage.getItem("token");
-      await axios.put(
+      const res = await axios.put(
         `${API_URL}/api/parameters/${paramId}`,
         { [field]: value },
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
       );
+      if (res.data && res.data._id) {
+        setGlobalParameters((prev) =>
+          prev.map((item) =>
+            String(item._id) === String(paramId) ? res.data : item
+          )
+        );
+      }
       invalidateCache(CACHE_KEYS.GLOBAL_PARAMS);
-      fetchData();
       toast.success("Parameter updated successfully.");
     } catch (err) {
+      setGlobalParameters(previousList);
       toast.error(err.response?.data?.message || "Error updating parameter");
     }
   };
@@ -1169,6 +1137,16 @@ export default function GroupSettings() {
                       padding: "0.75rem 1rem",
                       textAlign: "center",
                       borderBottom: "1px solid var(--color-border)",
+                      width: "120px",
+                    }}
+                  >
+                    NABL Status
+                  </th>
+                  <th
+                    style={{
+                      padding: "0.75rem 1rem",
+                      textAlign: "center",
+                      borderBottom: "1px solid var(--color-border)",
                       width: "60px",
                     }}
                   >
@@ -1299,6 +1277,24 @@ export default function GroupSettings() {
                           {p.specification ? "Edit" : "Set Spec"}
                         </button>
                       </td>
+                      <td style={{ padding: "0.75rem 1rem", textAlign: "center" }}>
+                        <select
+                          className={`review-scope-select ${(p.nablScope || "non_nabl") === "nabl" ? "is-nabl" : ""}`}
+                          aria-label={`NABL status for ${p.name}`}
+                          value={p.nablScope || "non_nabl"}
+                          onChange={(e) =>
+                            handleUpdateGlobalParameter(
+                              p._id,
+                              "nablScope",
+                              e.target.value,
+                            )
+                          }
+                          title="Change NABL / Non-NABL status globally"
+                        >
+                          <option value="non_nabl">Non-NABL</option>
+                          <option value="nabl">NABL</option>
+                        </select>
+                      </td>
                       <td
                         style={{ padding: "0.75rem 1rem", textAlign: "center" }}
                       >
@@ -1320,7 +1316,7 @@ export default function GroupSettings() {
                 {visibleGlobalParams.length === 0 && (
                   <tr>
                     <td
-                      colSpan="5"
+                      colSpan="6"
                       style={{
                         padding: "2rem",
                         textAlign: "center",
@@ -1400,6 +1396,22 @@ export default function GroupSettings() {
                   borderRadius: "var(--radius-sm)",
                 }}
               />
+              <select
+                value={newParam.nablScope || "non_nabl"}
+                onChange={(e) =>
+                  setNewParam({ ...newParam, nablScope: e.target.value })
+                }
+                style={{
+                  flex: 1,
+                  padding: "0.5rem",
+                  fontSize: "0.9rem",
+                  border: "1px solid var(--color-border)",
+                  borderRadius: "var(--radius-sm)",
+                }}
+              >
+                <option value="non_nabl">Non-NABL</option>
+                <option value="nabl">NABL</option>
+              </select>
               <button
                 onClick={handleAddGlobalParameter}
                 style={{

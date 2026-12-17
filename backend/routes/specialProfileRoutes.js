@@ -4,12 +4,33 @@ const SpecialProfile = require('../models/SpecialProfile');
 const { protect } = require('../middlewares/authMiddleware');
 const { authorize } = require('../middlewares/roleMiddleware');
 const { cacheMiddleware, invalidateByPrefix } = require('../utils/serverCache');
+const { SPECIAL_PROFILE_CONSTANTS } = require('../utils/specialProfileConstants');
+const { ensureSpecialProfilesSeeded, ensureSpecialProfileByKey } = require('../utils/specialProfileSeeder');
+
+function needsBaselineSeeding(docs) {
+  const byKey = new Map(docs.map(d => [d.key, d]));
+  for (const baseline of SPECIAL_PROFILE_CONSTANTS) {
+    const doc = byKey.get(baseline.key);
+    if (!doc) return true;
+    const baselineVariants = baseline.variants || [];
+    if (baselineVariants.length > 0) {
+      const existingVariantKeys = new Set((doc.variants || []).map(v => v.key));
+      if (baselineVariants.some(v => !existingVariantKeys.has(v.key))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 // GET /api/special-profiles
 // Returns summary of all profiles (key, label, description, isExclusive, parameterCount, variants summary)
 router.get('/', protect, cacheMiddleware('specialProfiles'), async (req, res) => {
   try {
-    const docs = await SpecialProfile.find().sort({ createdAt: 1 });
+    let docs = await SpecialProfile.find().sort({ createdAt: 1 });
+    if (needsBaselineSeeding(docs)) {
+      docs = await ensureSpecialProfilesSeeded();
+    }
     const summary = docs.map(p => ({
       _id: p._id,
       key: p.key,
@@ -33,7 +54,7 @@ router.get('/', protect, cacheMiddleware('specialProfiles'), async (req, res) =>
 // Full profile including all parameters (for editor)
 router.get('/:key', protect, authorize('ADMIN_OFFICER', 'HEAD', 'ADMIN'), async (req, res) => {
   try {
-    const profile = await SpecialProfile.findOne({ key: req.params.key });
+    const profile = await ensureSpecialProfileByKey(req.params.key);
     if (!profile) return res.status(404).json({ message: `Special profile "${req.params.key}" not found` });
     res.json(profile);
   } catch (err) {

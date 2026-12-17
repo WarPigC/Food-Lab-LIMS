@@ -18,9 +18,7 @@ export default function NotificationBell() {
 
   const fetchNotifications = async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/notifications`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      const res = await axios.get(`${API_URL}/api/notifications`);
       const data = Array.isArray(res.data) ? res.data : [];
       setNotifications(data);
       setUnreadCount(data.filter(n => !n.read).length);
@@ -79,9 +77,7 @@ export default function NotificationBell() {
   const handleMarkAsRead = async (id, e) => {
     if (e) e.stopPropagation();
     try {
-      await axios.put(`${API_URL}/api/notifications/${id}/read`, {}, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      await axios.put(`${API_URL}/api/notifications/${id}/read`, {});
       fetchNotifications();
     } catch (err) {
       console.error('Error marking as read:', err);
@@ -91,9 +87,7 @@ export default function NotificationBell() {
   const handleDeleteNotification = async (id, e) => {
     if (e) e.stopPropagation();
     try {
-      await axios.delete(`${API_URL}/api/notifications/${id}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      await axios.delete(`${API_URL}/api/notifications/${id}`);
       fetchNotifications();
     } catch (err) {
       console.error('Error deleting notification:', err);
@@ -102,9 +96,7 @@ export default function NotificationBell() {
 
   const handleMarkAllAsRead = async () => {
     try {
-      await axios.put(`${API_URL}/api/notifications/read-all`, {}, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
+      await axios.put(`${API_URL}/api/notifications/read-all`, {});
       fetchNotifications();
     } catch (err) {
       console.error('Error marking all as read:', err);

@@ -9,6 +9,7 @@ const { authorize } = require('../../middlewares/roleMiddleware');
 const { createNotification, notifyAdminOfficers, notifyAdmins } = require('../../utils/notifier');
 const { audit } = require('../../utils/auditLogger');
 const { assignUlrAndSaveJob } = require('../../utils/ulrService');
+const { syncJobsToReviewOnTestingComplete } = require('../../utils/hybridReviewHelper');
 const { logError } = require('../../utils/logger');
 
 /**
@@ -69,12 +70,12 @@ function isDeptCompleted(allInstances, deptName) {
 }
 
 /**
- * Syncs parent Job distribution statuses, ULR assignment, and COMPLETED history
+ * Syncs parent Job distribution statuses, ULR assignment, and REVIEW entry
  * after a HEAD approves a TestInstance.
  */
-async function syncJobCompletionOnApproval(instance, reqUser) {
+async function syncJobCompletionOnApproval(instance, reqUser, io = null) {
   const job = await Job.findById(instance.jobId);
-  if (!job) return;
+  if (!job) return { transitioned: false };
 
   const allInstances = await TestInstance.find({ jobId: instance.jobId }).populate('createdBy', 'department');
 
@@ -91,24 +92,9 @@ async function syncJobCompletionOnApproval(instance, reqUser) {
     job.distribution.chemical.status = 'COMPLETED';
   }
 
-  const microDone = !job.distribution?.micro?.required || job.distribution?.micro?.status === 'COMPLETED';
-  const chemDone = !job.distribution?.chemical?.required || job.distribution?.chemical?.status === 'COMPLETED';
-  const hasRequired = Boolean(job.distribution?.micro?.required || job.distribution?.chemical?.required);
-  const isJobConcluded = hasRequired && microDone && chemDone && !hasPendingAmendments;
-
-  // Deferred ULR assignment + atomic counter rollback + legacy schema normalization.
-  await assignUlrAndSaveJob(job, reqUser, { validateBeforeSave: false }, (updatedJob) => {
-    const hasCompletedHistory = (updatedJob.history || []).some(h => h.action === 'COMPLETED');
-    if (isJobConcluded && !hasCompletedHistory) {
-      if (!Array.isArray(updatedJob.history)) {
-        updatedJob.history = [];
-      }
-      updatedJob.history.push({
-        action: 'COMPLETED',
-        note: 'All tests approved',
-        timestamp: instance.completedAt || new Date()
-      });
-    }
+  return await syncJobsToReviewOnTestingComplete(job, reqUser, {
+    io,
+    timestamp: instance.completedAt || new Date()
   });
 }
 
@@ -283,9 +269,10 @@ router.put('/instances/:id/review', protect, authorize('HEAD'), async (req, res)
       }
       instance = updatedInstance;
 
-      // Sync parent Job completion + ULR; roll back instance if Job persistence fails
+      // Sync parent Job completion + REVIEW transition + ULR; roll back instance if Job persistence fails
+      let syncResult = { transitioned: false };
       try {
-        await syncJobCompletionOnApproval(instance, req.user);
+        syncResult = await syncJobCompletionOnApproval(instance, req.user, req.app.get('io'));
       } catch (jobErr) {
         try {
           await TestInstance.findByIdAndUpdate(instance._id, {
@@ -302,19 +289,23 @@ router.put('/instances/:id/review', protect, authorize('HEAD'), async (req, res)
         throw jobErr;
       }
 
-      await notifyAdminOfficers({
-        type: 'SUCCESS',
-        title: 'Report Generated',
-        message: `Department Head has approved test ${instance.testCode}. Report generated.`,
-        relatedJobId: instance.jobId,
-        relatedInstanceId: instance._id,
-        link: '/admin-officer/audit'
-      });
-      
+      if (!syncResult?.transitioned) {
+        await notifyAdminOfficers({
+          type: 'INFO',
+          title: 'Department Test Approved',
+          message: `Department Head approved test ${instance.testCode}.${syncResult?.waitingForSibling ? ' Waiting for Hybrid sibling before Review.' : ''}`,
+          relatedJobId: instance.jobId,
+          relatedInstanceId: instance._id,
+          link: '/admin-officer/jobs'
+        });
+      }
+
       await notifyAdmins({
         type: 'SUCCESS',
-        title: 'Report Generated',
-        message: `Test ${instance.testCode} has been finalized by Department Head.`,
+        title: syncResult?.transitioned ? 'Job Moved to Review' : 'Department Test Approved',
+        message: syncResult?.transitioned
+          ? `Test ${instance.testCode} approved. Job moved to Admin Officer review.`
+          : `Test ${instance.testCode} approved by Department Head.`,
         relatedJobId: instance.jobId,
         relatedInstanceId: instance._id
       });

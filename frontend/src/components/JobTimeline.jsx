@@ -369,6 +369,28 @@ export default function JobTimeline({ job, allJobs = [], onReopen }) {
           </div>
         </div>{/* end pipeline-scroll */}
 
+        {(cycleJob.status === 'REVIEW' || cycleJob.status === 'COMPLETED') && (
+          <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end' }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                padding: '0.35rem 0.85rem',
+                borderRadius: '999px',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                backgroundColor: cycleJob.status === 'REVIEW' ? '#EFF6FF' : '#ECFDF5',
+                color: cycleJob.status === 'REVIEW' ? '#1D4ED8' : '#047857',
+                border: cycleJob.status === 'REVIEW' ? '1px solid #BFDBFE' : '1px solid #A7F3D0',
+              }}
+            >
+              {cycleJob.status === 'REVIEW' ? <Clock size={14} /> : <CheckCircle size={14} />}
+              {cycleJob.status === 'REVIEW' ? 'Awaiting review' : 'Finalized & Locked'}
+            </span>
+          </div>
+        )}
+
       </div>
     );
   };

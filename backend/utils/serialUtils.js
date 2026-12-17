@@ -99,14 +99,28 @@ async function getNextUlr() {
     await counter.save();
   }
 
-  counter = await UlrCounter.findOneAndUpdate(
-    {},
-    { $inc: { currentValue: 1 }, $set: { lastYear: yy } },
-    { new: true, upsert: true, setDefaultsOnInsert: true }
-  );
-  const numStr = String(counter.currentValue).padStart(8, '0');
-  // ULR Code: prefix + YY + 8-digit-counter (no suffix)
-  return `${counter.prefix}${yy}${numStr}`;
+  for (let attempts = 0; attempts < 1000; attempts++) {
+    counter = await UlrCounter.findOneAndUpdate(
+      {},
+      { $inc: { currentValue: 1 }, $set: { lastYear: yy } },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+    const numStr = String(counter.currentValue).padStart(8, '0');
+    const prefix = counter.prefix || 'TC-12434';
+    const candidateUlr = `${prefix}${yy}${numStr}`;
+
+    const collision = await Job.exists({
+      $or: [
+        { 'sample.ulr_no': candidateUlr },
+        { reservedUlrSlot: counter.currentValue, reservedUlrYear: yy }
+      ]
+    });
+    if (!collision) {
+      return candidateUlr;
+    }
+  }
+
+  throw new Error('Failed to allocate a non-colliding ULR slot after 1000 attempts');
 }
 
 module.exports = { buildJobCode, getNextSerial, getNextUlr };

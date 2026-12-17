@@ -116,12 +116,32 @@ test.describe('Department Head Experience', () => {
     await expect(page.getByText('Food Pesticides Residues').first()).toBeVisible();
     await expect(page.getByText('Fatty Acid Profile').first()).toBeVisible();
 
-    // Water ISO is locked national standard, select Food Pesticides to see editable controls
+    // Verify Water ISO shows placeholder CRUD buttons while inputs remain read-only
+    await expect(page.getByRole('button', { name: /Add Parameter/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Save Changes/i }).first()).toBeVisible();
+
+    // Select Food Pesticides to verify editable controls
     await page.getByText('Food Pesticides Residues').first().click();
 
     // Verify parameter table
     await expect(page.getByRole('button', { name: /Add Parameter/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Save Changes/i }).first()).toBeVisible();
+  });
+
+  test('should handle missing special profile 404 gracefully without error modal', async ({ page }) => {
+    await page.route('**/api/special-profiles/waterIso10500', async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'Special profile "waterIso10500" not found' }),
+      });
+    });
+
+    await page.goto('/head/data-settings');
+    await page.getByRole('button', { name: /Special Profiles/i }).click();
+
+    await expect(page.getByText('Profile Details Unavailable')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Retry/i })).toBeVisible();
   });
 
   test('should render Department Activity Logs', async ({ page }) => {

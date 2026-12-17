@@ -20,6 +20,7 @@ export default function Sidebar({ isOpen, onClose }) {
         return [
           { to: '/admin-officer', icon: <LayoutDashboard size={20} />, label: 'Dashboard' },
           { to: '/admin-officer/jobs', icon: <Activity size={20} />, label: 'Job Distributor' },
+          { to: '/admin-officer/review', icon: <ClipboardCheck size={20} />, label: 'Review' },
           { to: '/admin-officer/users', icon: <Users size={20} />, label: 'User Management' },
           { to: '/admin-officer/data-settings', icon: <Database size={20} />, label: 'Data Settings' },
           { to: '/admin-officer/audit', icon: <FileText size={20} />, label: 'Activity Logs' },

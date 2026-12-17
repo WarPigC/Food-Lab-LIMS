@@ -8,33 +8,7 @@ import { fetchWithCache, invalidateCache, CACHE_KEYS, isCached } from "../utils/
 import API_URL from "../utils/api";
 import { useSocket } from "../context/SocketContext";
 import { useListControls } from "../hooks/useListControls";
-
-function getJobStatus(job) {
-  if (job.status === "ON_HOLD") return "ON_HOLD";
-  if (job.status === "CANCELLED") return "CANCELLED";
-
-  let statuses = [];
-  if (job.distribution?.micro?.required)
-    statuses.push(job.distribution.micro.status);
-  if (job.distribution?.chemical?.required)
-    statuses.push(job.distribution.chemical.status);
-
-  if (statuses.length === 0) return "PENDING";
-  if (statuses.some((s) => s === "RETURNED")) return "RETURNED";
-  if (statuses.every((s) => s === "COMPLETED")) return "COMPLETED";
-  if (statuses.every((s) => s === "PENDING")) return "PENDING";
-  return "IN_PROGRESS";
-}
-
-function getJobNablMode(job) {
-  if (job.siblingJobId || (job.sample?.nabl_type || "").toLowerCase() === "hybrid") {
-    return "hybrid";
-  }
-  if ((job.sample?.nabl_type || "").toLowerCase() === "nabl") {
-    return "nabl";
-  }
-  return "non nabl";
-}
+import { getJobStatus, getJobNablMode } from "../utils/jobStatusUtils";
 
 export default function ActivityLogsPage({
   title = "Activity Logs",
@@ -178,6 +152,7 @@ export default function ActivityLogsPage({
           { value: "PENDING", label: "Pending" },
           { value: "IN_PROGRESS", label: "In Progress" },
           { value: "RETURNED", label: "Returned" },
+          { value: "REVIEW", label: "Review" },
           { value: "COMPLETED", label: "Completed" },
           { value: "ON_HOLD", label: "On Hold" },
           { value: "CANCELLED", label: "Cancelled" },
@@ -195,6 +170,7 @@ export default function ActivityLogsPage({
           { value: "CANCELLED", label: "Job Cancelled" },
           { value: "RETURNED_TO_OFFICER", label: "Returned" },
           { value: "REVIEW_APPROVED", label: "Review Approved" },
+          { value: "MOVED_TO_REVIEW", label: "Moved to Review" },
         ],
         test: (job, value) => {
           if (!value) return true;
@@ -284,9 +260,7 @@ export default function ActivityLogsPage({
         setIsLoadingAllJobs(true);
         const separator = fetchUrl.includes("?") ? "&" : "?";
         axios
-          .get(`${fetchUrl}${separator}limit=1000`, {
-            headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-          })
+          .get(`${fetchUrl}${separator}limit=1000`)
           .then((res) => {
             setAllJobs(
               res.data.jobs || (Array.isArray(res.data) ? res.data : [])
@@ -320,6 +294,8 @@ export default function ActivityLogsPage({
       "TRANSFER_RECEIVED",
       "TEST_SUBMITTED",
       "TEST_REVIEWED",
+      "JOB_REVIEW",
+      "JOB_FINALIZED",
       "JOB_UPDATED",
       "JOB_RETURNED",
       "JOB_DELETED",
@@ -359,6 +335,7 @@ export default function ActivityLogsPage({
             onLoadMoreData={loadMoreJobs}
             defaultExpandedId={defaultExpandedId}
             onReopen={onReopen}
+            onRefreshJobs={fetchData}
           />
         )}
       </div>

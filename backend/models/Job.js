@@ -9,7 +9,7 @@ const jobSchema = new mongoose.Schema({
   // Legacy field — kept for backward compat, auto-populated from customer.customer_name on create
   clientName: { type: String },
   totalSampleVolume: { type: Number },
-  status: { type: String, enum: ['ACTIVE', 'ON_HOLD', 'CANCELLED'], default: 'ACTIVE' },
+  status: { type: String, enum: ['ACTIVE', 'ON_HOLD', 'REVIEW', 'COMPLETED', 'CANCELLED'], default: 'ACTIVE' },
   cancelledAt: { type: Date },
   cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   holdReason: { type: String, default: null },
@@ -38,7 +38,8 @@ const jobSchema = new mongoose.Schema({
     name: { type: String },
     type: { type: String, enum: ['Micro', 'Chemical'] },
     unit: { type: String },
-    specification: { type: String, default: '' }
+    specification: { type: String, default: '' },
+    nablScope: { type: String, enum: ['nabl', 'non_nabl'], default: 'non_nabl' }
   }],
   pendingParamAmendments: {
     status: {
@@ -51,7 +52,8 @@ const jobSchema = new mongoose.Schema({
       name: { type: String },
       type: { type: String, enum: ['Micro', 'Chemical'] },
       unit: { type: String },
-      specification: { type: String, default: '' }
+      specification: { type: String, default: '' },
+      nablScope: { type: String, enum: ['nabl', 'non_nabl'], default: 'non_nabl' }
     }],
     rejectionReason: { type: String, default: '' },
     submittedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -146,11 +148,31 @@ const jobSchema = new mongoose.Schema({
 
   // Job History Timeline
   history: [{
-    action: { type: String, enum: ['CREATED', 'DISPATCHED', 'RETURNED_TO_OFFICER', 'RESUBMITTED', 'RETEST_REQUESTED', 'COMPLETED', 'UPDATED', 'REVIEW_APPROVED', 'REPORT_UPLOADED', 'REPORT_REVERTED', 'ULR_ASSIGNED', 'HELD', 'HOLD_RELEASED', 'AMENDMENT_SUBMITTED', 'AMENDMENT_APPROVED', 'AMENDMENT_REJECTED'] },
+    action: { type: String, enum: ['CREATED', 'DISPATCHED', 'RETURNED_TO_OFFICER', 'RESUBMITTED', 'RETEST_REQUESTED', 'MOVED_TO_REVIEW', 'REVIEW_UPDATED', 'COMPLETED', 'UPDATED', 'REVIEW_APPROVED', 'REPORT_UPLOADED', 'REPORT_REVERTED', 'ULR_ASSIGNED', 'HELD', 'HOLD_RELEASED', 'AMENDMENT_SUBMITTED', 'AMENDMENT_APPROVED', 'AMENDMENT_REJECTED'] },
     by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     note: { type: String },
     timestamp: { type: Date, default: Date.now }
   }],
+
+  // Admin Officer Review & Report Finalization Metadata (SP-3 P19)
+  abbreviations: { type: String, default: '' },
+  notes: { type: String, default: '' },
+  reviewer: {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    name: { type: String, default: '' }
+  },
+  signatories: {
+    chemical: {
+      userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      name: { type: String, default: '' }
+    },
+    micro: {
+      userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      name: { type: String, default: '' }
+    }
+  },
+  reviewCompletedAt: { type: Date, default: null },
+  finalizedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
 
   // Retest/Reopen Fields
   isRetest: { type: Boolean, default: false },

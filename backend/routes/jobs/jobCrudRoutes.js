@@ -8,6 +8,9 @@ const User = require('../../models/User');
 const UlrCounter = require('../../models/UlrCounter');
 const SampleCounter = require('../../models/SampleCounter');
 const SpecialProfile = require('../../models/SpecialProfile');
+const Parameter = require('../../models/Parameter');
+const { ensureSpecialProfileByKey } = require('../../utils/specialProfileSeeder');
+const { hydrateParameterNablScope } = require('../../utils/parameterUtils');
 const { protect } = require('../../middlewares/authMiddleware');
 const { authorize } = require('../../middlewares/roleMiddleware');
 const { createNotification, notifyAdmins, notifyAdminOfficers } = require('../../utils/notifier');
@@ -15,7 +18,8 @@ const { audit } = require('../../utils/auditLogger');
 const { computeDelta, applyAdditions, applyRemovals, invalidateCustomReports } = require('../../utils/parameterDelta');
 const { buildJobCode, getNextSerial, getNextUlr } = require('../../utils/serialUtils');
 const { isSampleHandoverRequired } = require('../../utils/sampleUtils');
-const { attemptUlrAssignment } = require('../../utils/ulrService');
+const { attemptUlrAssignment, isJobFullyTested, reserveUlrSlot, rollbackUlrCounterSlot, validateCustomUlrSlot } = require('../../utils/ulrService');
+const { syncJobsToReviewOnTestingComplete } = require('../../utils/hybridReviewHelper');
 
 /**
  * Helper to resolve parameter snapshotting from Special Profiles
@@ -58,7 +62,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
   const isWaterIsoEnabled = isWaterIsoObj ? Boolean(profiles.waterIso10500?.enabled) : Boolean(profiles?.waterIso10500);
   if (isWaterIsoEnabled) {
     const variantKey = (isWaterIsoObj && profiles.waterIso10500?.variant) ? profiles.waterIso10500.variant : 'full';
-    const profile = await SpecialProfile.findOne({ key: 'waterIso10500' });
+    const profile = await ensureSpecialProfileByKey('waterIso10500');
     let sourceParams = [];
     if (profile?.variants && profile.variants.length > 0) {
       const v = profile.variants.find(item => item.key === variantKey);
@@ -81,7 +85,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
     params = [...params, ...profileParams];
   }
   if (profiles?.pesticides) {
-    const profile = await SpecialProfile.findOne({ key: 'pesticides' });
+    const profile = await ensureSpecialProfileByKey('pesticides');
     if (profile?.parameters) {
       const existingNames = new Set(params.map(p => (p.name || '').toLowerCase().trim()).filter(Boolean));
       const pestParams = (profile.parameters || [])
@@ -97,7 +101,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
     }
   }
   if (profiles?.fattyAcids?.enabled) {
-    const profile = await SpecialProfile.findOne({ key: 'fattyAcids' });
+    const profile = await ensureSpecialProfileByKey('fattyAcids');
     const variant = profile?.variants?.find(v => v.key === profiles.fattyAcids.variant);
     const existingNames = new Set(params.map(p => (p.name || '').toLowerCase().trim()).filter(Boolean));
     const faParams = (variant?.parameters || [])
@@ -111,7 +115,7 @@ const resolveProfileParameters = async (incomingParams, profiles) => {
       }));
     params = [...params, ...faParams];
   }
-  return params;
+  return await hydrateParameterNablScope(params, Parameter);
 };
 
 /**
@@ -235,6 +239,7 @@ router.put('/sample-serial-offset', protect, authorize('ADMIN_OFFICER', 'ADMIN')
 
 // Create a new job (ADMIN_OFFICER only)
 router.post('/', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
+  let pendingUlrRollback = null;
   try {
     const {
       customer, sample, compliance, parameters, sampleFlow,
@@ -384,37 +389,21 @@ router.post('/', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
 
     } else {
       const isNabl = nablMode === 'nabl';
+      const isSpecialChem = Boolean(activeSpecialProfiles?.pesticides || activeSpecialProfiles?.waterIso10500?.enabled || activeSpecialProfiles?.fattyAcids?.enabled);
+      const resolvedParams = await resolveProfileParameters(parameters, activeSpecialProfiles);
+      const dist = getDistribution(resolvedParams, isSpecialChem);
+
       let reservedSlot = null;
       let reservedYear = null;
 
       if (!isNabl && req.body.assignUlrToNonNabl) {
-        const yy = String(new Date().getFullYear()).slice(2);
-        if (req.body.customUlrNumber) {
-          // Custom entry: validate sequencing then reserve the slot
-          const requestedNum = parseInt(req.body.customUlrNumber, 10);
-          const counter = await UlrCounter.findOne({});
-          const currentMax = counter?.currentValue || 0;
-          if (requestedNum === currentMax + 1) {
-            // Advancing the counter: increment so the slot is claimed
-            await UlrCounter.findOneAndUpdate({}, { $inc: { currentValue: 1 } });
-          }
-          reservedSlot = requestedNum;
-        } else {
-          // Auto: increment counter and reserve that value
-          const counter = await UlrCounter.findOneAndUpdate(
-            {},
-            { $inc: { currentValue: 1 }, $set: { lastYear: yy } },
-            { new: true, upsert: true }
-          );
-          reservedSlot = counter.currentValue;
-        }
-        reservedYear = yy;
+        const reservation = await reserveUlrSlot(req.body.customUlrNumber);
+        pendingUlrRollback = reservation;
+        reservedSlot = reservation.slot;
+        reservedYear = reservation.yy;
       }
 
       const effectiveNablType = isNabl ? 'Nabl' : 'Non Nabl';
-      const isSpecialChem = Boolean(activeSpecialProfiles?.pesticides || activeSpecialProfiles?.waterIso10500?.enabled || activeSpecialProfiles?.fattyAcids?.enabled);
-      const resolvedParams = await resolveProfileParameters(parameters, activeSpecialProfiles);
-      const dist = getDistribution(resolvedParams, isSpecialChem);
 
       const job = await Job.create({
         jobCode: baseJobCode,
@@ -442,6 +431,7 @@ router.post('/', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
         }]
       });
 
+      pendingUlrRollback = null;
       await sendNotifications(job, parameters, dist);
       createdJobs = [job];
     }
@@ -461,7 +451,15 @@ router.post('/', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
 
     res.status(201).json(createdJobs.length === 1 ? createdJobs[0] : createdJobs);
   } catch (error) {
-    res.status(500).json({ message: 'Error creating job', error: error.message });
+    if (pendingUlrRollback?.incrementedCounter) {
+      try {
+        await rollbackUlrCounterSlot(pendingUlrRollback.fullUlr, pendingUlrRollback.prefix);
+      } catch (rbErr) {
+        console.error('Failed to rollback UlrCounter on job create error:', rbErr);
+      }
+    }
+    const status = error.statusCode || 500;
+    res.status(status).json({ message: status === 400 ? error.message : 'Error creating job', error: error.message });
   }
 });
 
@@ -496,6 +494,7 @@ router.patch('/:id/sample-description', protect, authorize('ASSISTANT'), async (
 
 // Update an existing job (ADMIN_OFFICER only)
 router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
+  let pendingUlrRollback = null;
   try {
     const job = await Job.findById(req.params.id);
     // Snapshot before mutation for audit diff
@@ -508,8 +507,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
     const isMicroDone = !job.distribution.micro.required || job.distribution.micro.status === 'COMPLETED';
     const isChemicalDone = !job.distribution.chemical.required || job.distribution.chemical.status === 'COMPLETED';
 
-    if (isMicroDone && isChemicalDone) {
-      return res.status(400).json({ message: 'Job is complete and immutable.' });
+    if (['REVIEW', 'COMPLETED', 'CANCELLED'].includes(job.status) || (isMicroDone && isChemicalDone)) {
+      return res.status(400).json({ message: 'Job is in review or complete and immutable.' });
     }
 
     let wasOnHold = false;
@@ -543,52 +542,57 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
     // --- ULR Logic for PUT ---
     // 1. Admin Officer Override / Validation
     if (sample?.ulr_no && sample.ulr_no !== job.sample?.ulr_no) {
-      const newUlr = sample.ulr_no;
+      const newUlr = String(sample.ulr_no).trim();
       const counter = await UlrCounter.findOne({});
+      const basePrefix = counter?.prefix || 'TC-12434';
       const yy = String(new Date().getFullYear()).slice(2);
-      const prefix = `${counter?.prefix || 'TC-12434'}${yy}`;
-      
+      const prefix = `${basePrefix}${yy}`;
+
       if (!newUlr.startsWith(prefix)) return res.status(400).json({ message: 'ULR format invalid for current year.' });
-      
-      const numericPart = parseInt(newUlr.slice(prefix.length), 10);
-      const currentMax = counter?.currentValue || 0;
-      
-      if (numericPart > currentMax + 1) return res.status(400).json({ message: 'ULR not in sequence.' });
-      
-      const existing = await Job.findOne({ 'sample.ulr_no': newUlr, _id: { $ne: job._id } }, { jobCode: 1 });
-      if (existing) return res.status(400).json({ message: `ULR already assigned to job ${existing.jobCode}.` });
-      
-      if (numericPart === currentMax + 1) await UlrCounter.findOneAndUpdate({}, { $inc: { currentValue: 1 } });
-    }
-    
-    // 2. Retroactive Non-NABL Opt-In (deferred — writes reservation, not final ULR)
-    if (job.sample?.nabl_type === 'Non Nabl' && req.body.assignUlrToNonNabl && !job.sample?.ulr_no && job.reservedUlrSlot == null) {
-      const yy = String(new Date().getFullYear()).slice(2);
-      if (req.body.customUlrNumber) {
-        const requestedNum = parseInt(req.body.customUlrNumber, 10);
-        const counter = await UlrCounter.findOne({});
-        const currentMax = counter?.currentValue || 0;
-        if (requestedNum === currentMax + 1) {
-          await UlrCounter.findOneAndUpdate({}, { $inc: { currentValue: 1 } });
-        }
-        job.reservedUlrSlot = requestedNum;
-      } else {
-        const counter = await UlrCounter.findOneAndUpdate(
-          {},
-          { $inc: { currentValue: 1 }, $set: { lastYear: yy } },
-          { new: true, upsert: true }
-        );
-        job.reservedUlrSlot = counter.currentValue;
+
+      const rawNumStr = newUlr.slice(prefix.length);
+      if (!/^\d{8}$/.test(rawNumStr)) {
+        return res.status(400).json({ message: 'ULR format invalid for current year.' });
       }
-      job.reservedUlrYear = yy;
-      // nabl_type intentionally stays 'Non Nabl'; eligibility is driven by reservedUlrSlot
+
+      const slotNum = parseInt(rawNumStr, 10);
+      const check = await validateCustomUlrSlot(String(slotNum), { excludeJobId: job._id });
+      if (!check.valid) {
+        const msg = check.existingJobCode
+          ? `ULR already assigned to job ${check.existingJobCode}.`
+          : check.error;
+        return res.status(400).json({ message: msg });
+      }
+
+      if (check.slot === check.currentMax + 1) {
+        await UlrCounter.findOneAndUpdate(
+          {},
+          { $inc: { currentValue: 1 }, $set: { lastYear: check.yy } },
+          { new: true, upsert: true, setDefaultsOnInsert: true }
+        );
+        pendingUlrRollback = { fullUlr: newUlr, prefix: basePrefix, incrementedCounter: true };
+      }
+    }
+
+    // 2. Retroactive Non-NABL Opt-In (deferred; writes reservation, not final ULR)
+    if (req.body.assignUlrToNonNabl && !sample?.ulr_no && !job.sample?.ulr_no && job.reservedUlrSlot == null) {
+      if (job.jobCode?.includes('-N')) {
+        return res.status(400).json({ message: 'Hybrid Non-NABL sibling jobs cannot opt in for a ULR.' });
+      }
+      if (job.sample?.nabl_type === 'Non Nabl') {
+        const reservation = await reserveUlrSlot(req.body.customUlrNumber, { excludeJobId: job._id });
+        pendingUlrRollback = reservation;
+        job.reservedUlrSlot = reservation.slot;
+        job.reservedUlrYear = reservation.yy;
+      }
     }
 
     if (sample) {
+      const finalUlrNo = sample.ulr_no || job.sample?.ulr_no;
       job.sample = {
         ...sample,
-        nabl_type: job.sample?.nabl_type, // preserve existing type
-        ulr_no: sample.ulr_no || job.sample?.ulr_no // admin override takes precedence
+        nabl_type: finalUlrNo && job.sample?.nabl_type !== 'Hybrid' ? 'Nabl' : job.sample?.nabl_type,
+        ulr_no: finalUlrNo
       };
     }
     if (compliance) job.compliance = compliance;
@@ -614,6 +618,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
       const profilesForResolution = activeSpecial || job.specialProfiles;
       if (profilesForResolution) {
         resolvedParameters = await resolveProfileParameters(resolvedParameters, profilesForResolution);
+      } else {
+        resolvedParameters = await hydrateParameterNablScope(resolvedParameters, Parameter);
       }
     }
 
@@ -644,7 +650,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
             name: p.name,
             type: p.type,
             unit: p.unit,
-            specification: p.specification || ''
+            specification: p.specification || '',
+            nablScope: p.nablScope || 'non_nabl'
           })),
           rejectionReason: '',
           submittedBy: req.user._id,
@@ -798,10 +805,12 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
       if (job.pendingParamAmendments?.status === 'NONE') {
         const allInstances = await TestInstance.find({ jobId: job._id }).populate('createdBy', 'department');
         const isDeptCompleted = (deptName) => {
-          const deptInstances = allInstances.filter(i => {
-            const instDept = i.department?.toLowerCase() || i.createdBy?.department?.toLowerCase() || (i.testCode?.includes('-1') ? 'micro' : i.testCode?.includes('-2') ? 'chemical' : '');
-            return instDept === deptName.toLowerCase();
-          });
+          const deptInstances = allInstances
+            .filter(i => {
+              const instDept = i.department?.toLowerCase() || i.createdBy?.department?.toLowerCase() || (i.testCode?.includes('-1') ? 'micro' : i.testCode?.includes('-2') ? 'chemical' : '');
+              return instDept === deptName.toLowerCase();
+            })
+            .filter(i => i.status !== 'CANCELLED');
           if (deptInstances.length === 0) return false;
           return deptInstances.every(i => i.status === 'COMPLETED');
         };
@@ -811,24 +820,6 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
         }
         if (job.distribution?.chemical?.required && isDeptCompleted('chemical')) {
           job.distribution.chemical.status = 'COMPLETED';
-        }
-
-        // Attempt ULR assignment if now fully tested
-        await attemptUlrAssignment(job, req.user);
-
-        // Conclusive timeline logging: When job reaches completed state
-        const microDone = !job.distribution?.micro?.required || job.distribution?.micro?.status === 'COMPLETED';
-        const chemDone = !job.distribution?.chemical?.required || job.distribution?.chemical?.status === 'COMPLETED';
-        const hasRequired = job.distribution?.micro?.required || job.distribution?.chemical?.required;
-        const isJobConcluded = hasRequired && microDone && chemDone;
-
-        const hasCompletedHistory = (job.history || []).some(h => h.action === 'COMPLETED');
-        if (isJobConcluded && !hasCompletedHistory) {
-          job.history.push({
-            action: 'COMPLETED',
-            note: 'All tests approved',
-            timestamp: new Date()
-          });
         }
       }
     }
@@ -912,6 +903,8 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
           let resolvedSibParams = siblingParams;
           if (siblingSpecial) {
             resolvedSibParams = await resolveProfileParameters(resolvedSibParams, siblingSpecial);
+          } else {
+            resolvedSibParams = await hydrateParameterNablScope(resolvedSibParams, Parameter);
           }
           sibling.parameters = resolvedSibParams;
           if (siblingGroupMeta !== undefined) sibling.groupMetadata = siblingGroupMeta;
@@ -956,6 +949,13 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
     }
 
     await job.save();
+    pendingUlrRollback = null;
+
+    // If parameter removal / amendment resolution concluded testing on an ACTIVE job, transition into REVIEW
+    const hasReqDept = Boolean(job.distribution?.micro?.required || job.distribution?.chemical?.required);
+    if (!wasOnHold && job.status === 'ACTIVE' && hasReqDept && isJobFullyTested(job)) {
+      await syncJobsToReviewOnTestingComplete(job, req.user, { io: req.app.get('io') });
+    }
 
     // Audit log with before/after diff
     const hasParamChanges2 = paramDelta && (paramDelta.added.length > 0 || paramDelta.removed.length > 0);
@@ -1012,7 +1012,15 @@ router.put('/:id', protect, authorize('ADMIN_OFFICER'), async (req, res) => {
 
     res.json(job);
   } catch (error) {
-    res.status(500).json({ message: 'Error updating job', error: error.message });
+    if (pendingUlrRollback?.incrementedCounter) {
+      try {
+        await rollbackUlrCounterSlot(pendingUlrRollback.fullUlr, pendingUlrRollback.prefix);
+      } catch (rbErr) {
+        console.error('Failed to rollback UlrCounter on job update error:', rbErr);
+      }
+    }
+    const status = error.statusCode || 500;
+    res.status(status).json({ message: status === 400 ? error.message : 'Error updating job', error: error.message });
   }
 });
 
