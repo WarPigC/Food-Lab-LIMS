@@ -122,15 +122,34 @@ jobs:
           sed -i "s|ghcr.io/OWNER/REPO|ghcr.io/${{ steps.meta.outputs.repo_lower }}|g" deploy/docker-compose.yml
 
       - name: Copy docker-compose.yml to VPS
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          port: 22
-          source: "deploy/docker-compose.yml"
-          target: "/home/${{ secrets.VPS_USER }}/stacks/foodlab_lims/"
-          strip_components: 1
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          KEY_FILE=$(mktemp)
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          for attempt in 1 2 3; do
+            echo "SCP attempt $attempt/3..."
+            if scp -i "$KEY_FILE" -P 22 \
+              -o StrictHostKeyChecking=accept-new \
+              -o ConnectTimeout=30 \
+              -o ServerAliveInterval=15 \
+              deploy/docker-compose.yml \
+              "${VPS_USER}@${VPS_HOST}:/home/${VPS_USER}/stacks/foodlab_lims/docker-compose.yml"; then
+              echo "SCP succeeded on attempt $attempt."
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "SCP failed, retrying in 5s..."
+              sleep 5
+            fi
+          done
+          echo "SCP failed after 3 attempts."
+          exit 1
 
       - name: Execute deployment on VPS
         uses: appleboy/ssh-action@v1.2.0
